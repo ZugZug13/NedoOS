@@ -11,11 +11,12 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_FILE_COUNT = 160
+BROWSER_FILE_COUNT = 148
 PLAYLIST_FILE_COUNT = 40
 FILE_LINE_COUNT = 22
 FILES_WINDOW_X = 0
-FILE_ATTRIB_MUSIC = 255
+FILE_ATTRIB_UNKNOWN_MUSIC = 0x8f
+FILE_ATTRIB_PLAYER_ID_MASK = 0x0f
 FILE_ATTRIB_PARENT_DIR = 0
 FILE_ATTRIB_DRIVE = 1
 FILE_ATTRIB_FOLDER = 2
@@ -108,6 +109,9 @@ drawprogresscallback
 	sub key_esc
 	cp 1
 	sbc a,a
+	ret
+
+idlemusichook
 	ret
 
 startplayer
@@ -294,7 +298,7 @@ playnextfile
 	ld e,FILE_DATA_SIZE
 .wraploop
 	ld a,(hl)
-	or a ;FILE_ATTRIB_MUSIC_
+	or a
 	jp m,startplaying
 	add hl,de
 	inc (ix+PANEL.currentfileindex)
@@ -335,21 +339,23 @@ addtoplaylist
 	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
 	add hl,de
 	pop de
-	or a ;FILE_ATTRIB_MUSIC_
+	or a
 	ret p
+	ld (.addtoplaylistattrib),a
 	call strcopy_hltode
 	ld hl,fullpathbuffer+FILE_DATA_SIZE-2
 	sub hl,de
 	ret c
-	jr z,skippadding
+	jr z,.skippadding
 	ld bc,hl
 	ld hl,de
 	inc de
 	ldir
 	dec de
-skippadding
+.skippadding
 	inc de
-	ld a,255
+.addtoplaylistattrib=$+1
+	ld a,FILE_ATTRIB_UNKNOWN_MUSIC
 	ld (de),a
 	ld hl,playlistpanel.filecount
 	ld a,(hl)
@@ -394,6 +400,7 @@ removefromplaylist
 
 exitplayer
 	call unloadplayers
+	call closeplayersfile
 	QUIT
 
 confirmplayerexit
@@ -491,23 +498,16 @@ drawdialog
 	jp drawcustomui
 
 unloadplayers
-	ld hl,playerpages
-	ld a,(playercount)
-	ld b,a
-playerdeinitloop
-	push bc
-	push hl
-	ld a,(hl)
-	ld (.playerpage),a
-	SETPG4000
-	call playerdeinit
-.playerpage=$+1
-	ld e,0
-	OS_DELPAGE
-	pop hl
-	pop bc
-	inc hl
-	djnz playerdeinitloop
+	ld a,255
+	ld (activeplayerid),a
+	xor a
+.unloadloop
+	push af
+	call unloadplayerbyid
+	pop af
+	inc a
+	cp NUM_PLAYERS
+	jr c,.unloadloop
 	ret
 
 savedefaultplaylist
@@ -578,8 +578,9 @@ startplaying
 	jp z,changetofolder
 	cp FILE_ATTRIB_DRIVE
 	jp z,changedrive
-	or a ;FILE_ATTRIB_MUSIC_
+	or a
 	ret p
+	ld (.fileattrib),a
 	ld a,(browserpanel.isinactive)
 	or a
 	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
@@ -592,8 +593,28 @@ startplaying
 	ld (.filext1),bc
 	call isfileplaylist
 	jp z,.loadplaylist
+;try the player stored in the file attribute first
+.fileattrib=$+1
+	ld a,0
+	and FILE_ATTRIB_PLAYER_ID_MASK
+	call isplayeravailable
+	jr nz,.findplayer
+	call setactiveplayer
+	jp nz,.playerloaderror
+	ld bc,(.filext1)
+	ld de,(.filext2)
+	call isfilesupported
+	jr z,.playerready
+.findplayer
+	call loadallplayers
+	ld bc,(.filext1)
+	ld de,(.filext2)
 	call findsupportedplayer
-	jp nz,drawerrorwindow
+	ld hl,0
+	jp nz,drawerrorwindowhl
+	call setactiveplayer
+	jp nz,.playerloaderror
+.playerready
 	ld hl,0
 	ld (devicemask),hl
 	ld (ERRORSTRINGADDR),hl
@@ -635,6 +656,11 @@ startplaying
 	xor a
 	call setcurrentpanel
 	jp startplaying
+.playerloaderror
+;show the error in playlist mode too, skipping to the next file would retry loading players for every file
+	ld hl,playerloaderrorstr
+	ld (drawerrorwindowhl.errorstr),hl
+	jp drawerrorwindowhl.drawwindow
 
 changedrive
 	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
@@ -781,7 +807,12 @@ loadplaylist
 	ld de,PLAYLIST_VERSION
 	ld hl,(playlistpanelversion)
 	sub hl,de
-	ret z
+	jr nz,initemptyplaylist
+;player ids depend on hardware and settings of the current session
+	call loadallplayers
+	ld ix,playlistpanel
+	ld de,FILE_DISPLAY_INFO_OFFSET-FILE_ATTRIB_OFFSET
+	jp setplayerids
 initemptyplaylist
 	ld hl,PLAYLIST_VERSION
 	ld (playlistpanelversion),hl
@@ -881,6 +912,10 @@ stricmp
 	jr stricmp
 
 drawerrorwindow
+	ld hl,(ERRORSTRINGADDR)
+drawerrorwindowhl
+;hl = error string, 0 if there is nothing to print
+	ld (.errorstr),hl
 ;show the error if esc was pressed to avoid infinitely looping through unplayable files
 	OS_GETKEY
 	cp key_esc
@@ -895,7 +930,8 @@ drawerrorwindow
 .drawwindow
 	ld de,COLOR_ERROR_WINDOW
 	OS_SETCOLOR
-	ld hl,(ERRORSTRINGADDR)
+.errorstr=$+1
+	ld hl,0
 	ld a,l
 	or h
 	jp z,drawui; got no text to print!
@@ -917,7 +953,7 @@ drawerrorwindow
 	call print_hl
 	ld de,12*256+18
 	OS_SETXY
-	ld hl,(ERRORSTRINGADDR)
+	ld hl,(.errorstr)
 	call print_hl
 	YIELDGETKEYLOOP
 	jp drawui
@@ -1194,7 +1230,7 @@ currentfileindex=$+1
 	ld de,COLOR_CURSOR
 	ret z
 	ld a,(ix+FILE_ATTRIB_OFFSET-FILE_DISPLAY_INFO_OFFSET)
-	or a ;FILE_ATTRIB_MUSIC_
+	or a
 	ld de,COLOR_PANEL_FILE
 	ret m
 	cp FILE_ATTRIB_DRIVE
@@ -1567,6 +1603,8 @@ noplayersloadedstr
 	db "Unable to load any players!",0
 playersloaderrorstr
 	db "Failed to load gp/gp.plr from OS folder!",0
+playerloaderrorstr
+	db "Unable to load the player!",0
 initializing1str
 	db "Initializing ",0
 initializing2str
@@ -1629,16 +1667,80 @@ devicelist
 	dw devicedualopm
 	dw deviceopna
 
-loadplayer
-;de = code size
-;hl = settings variable addr
-	ld (.codesize),de
-	ld a,h
-	or l
-	ld a,'1' ;default for Use<Player> variable is 1
-	jr z,$+3
-	ld a,(hl)
-	ld (.settingsvalue),a
+	struct PLAYERINFO
+offset ds 3
+size ds 2
+settings ds 2
+	ends
+
+getplayerinfo
+;a = player id
+;out: ix = player info
+	ld ix,playerinfotable
+	or a
+	ret z
+	ld de,PLAYERINFO
+	add ix,de
+	dec a
+	jr nz,$-3
+	ret
+
+getplayerbit
+;a = player id
+;hl = player mask word address
+;out: hl = address of the mask byte with the player bit, a = bit mask in that byte
+	cp 8
+	jr c,$+3
+	inc l
+	rlca
+	rlca
+	rlca
+	or 0xc7 ;set (id&7),a opcode, bits 6 and 7 of the id*8 are forced to 1
+	ld (.setbit),a
+	xor a
+.setbit=$+1
+	set 0,a
+	ret
+
+getplayerpageaddr
+;a = player id
+;out: hl = player page variable address
+	ld hl,playerpages
+	add a,l
+	ld l,a
+	adc a,h
+	sub l
+	ld h,a
+	ret
+
+isplayeravailable
+;a = player id
+;out: zf=1 and a = player id if the player is available, zf=0 otherwise
+	cp NUM_PLAYERS
+	jr nc,.unavailable
+	ld c,a
+	ld hl,availableplayermask
+	call getplayerbit
+	and (hl)
+	ld a,c
+	jr z,.unavailable
+	cp a ;set zf=1
+	ret
+.unavailable
+	or 255 ;set zf=0
+	ret
+
+closeplayersfile
+	ld a,(plrfilehandle)
+	ld b,a
+	OS_CLOSEHANDLE
+	ret
+
+loadplayerfromfile
+;a = player id
+;out: zf=1 if the player is loaded and initialized, zf=0 otherwise
+	ld (.playerid),a
+;allocate before seeking so that a failure leaves the file position matching plrfilepos
 	OS_NEWPAGE
 	or a
 	ret nz
@@ -1646,49 +1748,202 @@ loadplayer
 	ld (.playerpage),a
 	SETPG4000
 	call setsharedpages
+	ld a,(.playerid)
+	call getplayerinfo
+;seek only if the player doesn't immediately follow the previously read one
+	ld hl,(ix+PLAYERINFO.offset)
+	ld de,(plrfilepos)
+	or a
+	sbc hl,de
+	jr nz,.seek
+	ld a,(plrfilepos+2)
+	cp (ix+PLAYERINFO.offset+2)
+	jr z,.read
+.seek	ld e,(ix+PLAYERINFO.offset+2)
+	ld d,0
+	ld hl,(ix+PLAYERINFO.offset)
+	ld a,(plrfilehandle)
+	ld b,a
+	OS_SEEKHANDLE
+	or a
+	jr nz,.ioerror
+	ld a,(.playerid)
+	call getplayerinfo
+.read	ld hl,(ix+PLAYERINFO.offset)
+	ld de,(ix+PLAYERINFO.size)
+	add hl,de
+	ld (plrfilepos),hl
+	ld a,(ix+PLAYERINFO.offset+2)
+	adc a,0
+	ld (plrfilepos+2),a
+	ld hl,(ix+PLAYERINFO.size)
 	ld de,0x4000
-.codesize=$+1
-	ld hl,0
-	call readstream_file
-.settingsvalue=$+1
+	ld a,(plrfilehandle)
+	ld b,a
+	OS_READHANDLE
+	or a
+	jr nz,.ioerror
+	ld a,(.playerpage)
+.playerinitproc=$+1
+	call playerinit_print
+	jr nz,.cleanup
+.playerid=$+1
 	ld a,0
-	cp '0'
-	jr z,.cleanup
+	ld hl,loadedplayermask
+	call getplayerbit
+	or (hl)
+	ld (hl),a
+	ld a,(.playerid)
+	call getplayerpageaddr
+	ld a,(.playerpage)
+	ld (hl),a
+	xor a
+	ret
+.ioerror
+;the file position is unknown, make the next load seek
+	ld a,255
+	ld (plrfilepos+2),a
+.cleanup
+.playerpage=$+1
+	ld e,0
+	OS_DELPAGE
+	or 255 ;set zf=0
+	ret
+
+playerinit_print
+;a = player page
+;out: zf=1 if init is successful
+	ld (.playerpage),a
 	ld hl,initializing1str
 	call print_hl
 	ld hl,(PLAYERNAMESTRADDR)
 	call print_hl
 	ld hl,initializing2str
 	call print_hl
+.playerpage=$+1
+	ld a,0
 	ld ix,gpsettings
-	ld a,(.playerpage)
 	call playerinit
 	push af
 	call print_hl
 	pop af
-	jr nz,.cleanup
-	ld hl,playercount
-	ld e,(hl)
-	inc (hl)
-	ld d,0
-	ld hl,playerpages
-	add hl,de
-.playerpage=$+1
-	ld (hl),0
 	ret
-.cleanup
-	ld a,(.playerpage)
-	ld e,a
+
+playerinit_noprint
+;a = player page
+;out: zf=1 if init is successful
+	ld ix,gpsettings
+	jp playerinit
+
+unloadplayerbyid
+;a = player id
+;the player must not be playing music
+	ld (.playerid),a
+	ld hl,loadedplayermask
+	call getplayerbit
+	and (hl)
+	ret z
+	xor (hl)
+	ld (hl),a
+.playerid=$+1
+	ld a,0
+	call getplayerpageaddr
+	ld a,(hl)
+	ld (.playerpage),a
+	SETPG4000
+	call playerdeinit
+.playerpage=$+1
+	ld e,0
 	OS_DELPAGE
+	ret
+
+setactiveplayer
+;a = player id
+;unloads all other players and loads this one if needed, does nothing if it is already the only loaded player
+;out: zf=1 if the player is loaded and mapped at 0x4000, zf=0 otherwise
+	ld hl,activeplayerid
+	cp (hl)
+	jr z,.mapplayer
+	ld (.playerid),a
+	ld (hl),255
+	xor a
+.unloadloop
+	ld hl,.playerid
+	cp (hl)
+	push af
+	call nz,unloadplayerbyid
+	pop af
+	inc a
+	cp NUM_PLAYERS
+	jr c,.unloadloop
+	ld a,(.playerid)
+	ld hl,loadedplayermask
+	call getplayerbit
+	and (hl)
+	jr nz,.loaded
+	ld a,(.playerid)
+	call loadplayerfromfile
+	ret nz
+.loaded
+.playerid=$+1
+	ld a,0
+	ld (activeplayerid),a
+.mapplayer
+	call getplayerpageaddr
+	ld a,(hl)
+	SETPG4000
+	xor a
+	ret
+
+loadallplayers
+;loads all available players, used for directory scan
+	ld a,255
+	ld (activeplayerid),a
+	ld hl,(availableplayermask)
+	ld de,(loadedplayermask)
+	or a
+	sbc hl,de
+	ret z
+	xor a
+.loadloop
+	ld (.playerid),a
+	ld hl,loadedplayermask
+	call getplayerbit
+	and (hl)
+	jr nz,.nextplayer
+	ld a,(.playerid)
+	ld hl,availableplayermask
+	call getplayerbit
+	and (hl)
+	jr z,.nextplayer
+	ld a,(.playerid)
+	call loadplayerfromfile
+.nextplayer
+.playerid=$+1
+	ld a,0
+	inc a
+	cp NUM_PLAYERS
+	jr c,.loadloop
 	ret
 
 loadplayers
 ;output: zf=1 if success, zf=0 and hl=error message if failed
+	ld hl,0
+	ld (loadedplayermask),hl
+	ld (availableplayermask),hl
+	ld a,255
+	ld (activeplayerid),a
 	ld de,playersfilename
 	call openstream_file
 	or a
 	ld hl,playersloaderrorstr
 	ret nz
+	ld a,(filehandle)
+	ld (plrfilehandle),a
+	ld hl,0
+	ld (plrfilepos),hl
+	xor a
+	ld (plrfilepos+2),a
 ;check if the file matches this build
 	ld a,(filehandle)
 	ld b,a
@@ -1696,31 +1951,73 @@ loadplayers
 	ld bc,plrfilesize%65536
 	sub hl,bc
 	ld hl,invalidplayerfilestr
-	ret nz
+	jr nz,.fail
 	ld hl,plrfilesize/65536
 	sbc hl,de
 	ld hl,invalidplayerfilestr
-	ret nz
-;load players from file
+	jr nz,.fail
+;load enabled players from file
 	xor a
-	ld (playercount),a
-	ld de,modplrsize : ld hl,(gpsettings.usemoonmod) : call loadplayer
-	ld de,mwmplrsize : ld hl,(gpsettings.usemwm) : call loadplayer
-	ld de,mp3plrsize : ld hl,(gpsettings.usemp3) : call loadplayer	
-	ld de,moonmidsize : ld hl,(gpsettings.usemoonmid) : call loadplayer
-	ld de,pt3plrsize : ld hl,(gpsettings.usept3) : call loadplayer
-	ld de,vgmplrsize : ld hl,(gpsettings.usevgm) : call loadplayer
-	call closestream_file
-	ld a,(playercount)
-	dec a
+.loadloop
+	ld (.playerid),a
+	call getplayerinfo
+	ld hl,(ix+PLAYERINFO.settings)
+	ld a,(hl)
+	inc hl
+	ld h,(hl)
+	ld l,a
+;default for Use<Player> variable is 1
+	ld a,h
+	or l
+	jr z,.loadplayer
+	ld a,(hl)
+	cp '0'
+	jr z,.nextplayer
+.loadplayer
+	ld a,(.playerid)
+	call loadplayerfromfile
+	jr nz,.nextplayer
+	ld a,(.playerid)
+	ld hl,availableplayermask
+	call getplayerbit
+	or (hl)
+	ld (hl),a
+.nextplayer
+.playerid=$+1
+	ld a,0
+	inc a
+	cp NUM_PLAYERS
+	jr c,.loadloop
+;players are loaded silently from now on
+	ld hl,playerinit_noprint
+	ld (loadplayerfromfile.playerinitproc),hl
+	ld hl,(availableplayermask)
+	ld a,h
+	or l
 	ld hl,noplayersloadedstr
-	ret m
+	jr z,.fail
 	xor a
 	ret
+.fail
+	push hl
+	call closeplayersfile
+	pop hl
+	or 255 ;set zf=0
+	ret
 
-gpsettings GPSETTINGS drawprogresscallback,drawcustomui
+gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook
 bomgemoonsettings dw 0
 runplayersetup db 0
+
+playerinfotable
+	dw modstart%65536 : db modstart/65536 : dw modplrsize : dw gpsettings.usemoonmod
+	dw mwmstart%65536 : db mwmstart/65536 : dw mwmplrsize : dw gpsettings.usemwm
+	dw mp3start%65536 : db mp3start/65536 : dw mp3plrsize : dw gpsettings.usemp3
+	dw moonmidstart%65536 : db moonmidstart/65536 : dw moonmidsize : dw gpsettings.usemoonmid
+	dw (plrpart1size+pt3start)%65536 : db (plrpart1size+pt3start)/65536 : dw pt3plrsize : dw gpsettings.usept3
+	dw (plrpart1size+vgmstart)%65536 : db (plrpart1size+vgmstart)/65536 : dw vgmplrsize : dw gpsettings.usevgm
+	assert $-playerinfotable == NUM_PLAYERS*PLAYERINFO
+	assert NUM_PLAYERS < FILE_ATTRIB_PLAYER_ID_MASK ;id 15 means unknown player
 
 getfileextension
 ;hl = file name
@@ -1756,21 +2053,32 @@ isfileplaylist
 
 findsupportedplayer
 ;cde = file extension
-	ld hl,playerpages
-	ld a,(playercount)
-	ld b,a
+;out: zf=1 and a = player id if found, zf=0 otherwise
+	xor a
 .findplayerloop
-	push hl
-	push bc
+	ld (.playerid),a
+	ld hl,loadedplayermask
+	call getplayerbit
+	and (hl)
+	jr z,.nextplayer
+	ld a,(.playerid)
+	call getplayerpageaddr
 	ld a,(hl)
+	push bc
 	SETPG4000
 	pop bc
 	call isfilesupported
-	pop hl
-	ret z
-	inc hl
-	djnz .findplayerloop
-	dec b ;set zf=0
+	jr z,.foundplayer
+.nextplayer
+.playerid=$+1
+	ld a,0
+	inc a
+	cp NUM_PLAYERS
+	jr c,.findplayerloop
+	or 255 ;set zf=0
+	ret
+.foundplayer
+	ld a,(.playerid)
 	ret
 
 setsharedpages
@@ -1781,6 +2089,8 @@ setsharedpages
 	ret
 
 createfileslist
+;players are needed to filter files, load them before the directory is opened
+	call loadallplayers
 	ld de,emptystr
 	OS_OPENDIR
 	call setsharedpages
@@ -1939,13 +2249,55 @@ createfileslist
 	ld de,FILE_DATA_SIZE
 	add hl,de
 	djnz .removepaddingnextfile
+;store player ids after sorting so that they don't affect the sort order
+	ld ix,browserpanel
+	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
+	jp setplayerids
+
+setplayerids
+;ix = panel
+;de = offset from the file attribute to the file name
+	ld (.nameoffset),de
+	ld a,(ix+PANEL.filecount)
+	or a
+	ret z
+	ld b,a
+	push ix
+	pop hl
+	ld de,PANEL.fileslist+FILE_ATTRIB_OFFSET
+	add hl,de
+.setplayeridloop
+	push bc
+	push hl
+	ld (.attribaddr),hl
+	ld a,(hl)
+	or a
+	jp p,.nextfile
+.nameoffset=$+1
+	ld de,0
+	add hl,de
+	call getfileextension
+	call isfileplaylist
+	jr z,.nextfile
+	call findsupportedplayer
+	jr z,$+4
+	ld a,FILE_ATTRIB_PLAYER_ID_MASK
+	or 128
+.attribaddr=$+1
+	ld (0),a
+.nextfile
+	pop hl
+	ld de,FILE_DATA_SIZE
+	add hl,de
+	pop bc
+	djnz .setplayeridloop
 	ret
 
 getfileattrib
 ;out: a = attribute value
 	ld a,(filinfo+FILINFO_FATTRIB)
 	and FATTRIB_DIR
-	ld a,FILE_ATTRIB_MUSIC
+	ld a,FILE_ATTRIB_UNKNOWN_MUSIC
 	ret z
 	ld hl,(filinfo+FILINFO_FNAME)
 	ld bc,'..'
@@ -1984,6 +2336,7 @@ runoptions
 	push bc
 	push bc
 	call unloadplayers
+	call closeplayersfile
 	call savedefaultplaylist
 	ld a,(gpsettings.sharedpages+2)
 	SETPG4000
@@ -2017,6 +2370,13 @@ mainsize=mainend-mainbegin
 	org tempmemorystart
 playerpages
 	ds NUM_PLAYERS
+activeplayerid ds 1
+	align 2 ;for masks
+loadedplayermask ds 2
+availableplayermask ds 2
+plrfilepos ds 3
+plrfilehandle ds 1
+settingsbuffer ds settingsbuffersize
 filinfo
 	ds FILINFO_sz
 currentfolder
@@ -2043,7 +2403,6 @@ playlistpanel PANEL
 playlistdatasize=$-playlistdatastart
 
 musicprogress ds 1
-playercount ds 1
 playtimestr ds 6
 currentplaytimestr ds 6
 

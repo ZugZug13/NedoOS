@@ -97,6 +97,8 @@ playerinit
 	ld (page8000),a
 	ld a,(ix+GPSETTINGS.sharedpages+1)
 	ld (pageC000),a
+	ld hl,(ix+GPSETTINGS.idlemusichook)
+	ld (musicunload.idlemusichook),hl
 	call initmidi
 	call cleanupvars
 	ld hl,initokstr
@@ -247,12 +249,11 @@ musicunload
 	or a
 	jp nz,midunload
 	ld a,(playerpage)
-	ld hl,play_reter
+;the player page can be freed after unloading, so switch to the empty hook in gp.com
+.idlemusichook=$+1
+	ld hl,0
 	OS_SETMUSIC
 	jp MUTE
-
-play_reter
-	ret
 
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise

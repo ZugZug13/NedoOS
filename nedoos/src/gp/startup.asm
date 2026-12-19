@@ -29,6 +29,7 @@ startup
 	call loadandparsesettings
 	call checkinifile
 	call runsetup
+	call copysettings
 	call detectcpuspeed
 	call detectmoonsound
 	call detecttfm
@@ -460,22 +461,21 @@ parsesettings
 	ret z
 	cp b
 	jr nz,.parseloop
+	push de
+	ld de,SETTINGSVAR
 	ld b,settingsvarcount
-	ld hl,settingsvars
+	ld ix,settingsvars
 .varsearchloop
-	ld a,(hl)
-	inc hl
-	cp c
+	ld a,c
+	cp (ix+SETTINGSVAR.namelrc)
 	jr z,.foundvar
-	inc hl
-	inc hl
+	add ix,de
 	djnz .varsearchloop
+	pop de
 	jr .nextvar
 .foundvar
-	ld a,(hl)
-	inc hl
-	ld h,(hl)
-	ld l,a
+	pop de
+	ld hl,(ix+SETTINGSVAR.gpsettingsvar)
 	ld (hl),e
 	inc hl
 	ld (hl),d
@@ -489,22 +489,68 @@ parsesettings
 settingsfilename
 	db "gp/gp.ini",0
 
+	struct SETTINGSVAR
+namelrc db 0
+gpsettingsvar dw 0
+copysize db 0 ;value bytes kept for player inits after startup
+	ends
+
+	macro SETTINGSVARDEF lrc,var,copysize
+	SETTINGSVAR lrc,var,copysize
+settingsbuffersize = settingsbuffersize+copysize
+	endm
+
+settingsbuffersize = 0
 settingsvars
-	db 0x19 : dw gpsettings.usemp3
-	db 0x14 : dw gpsettings.usemwm
-	db 0x74 : dw gpsettings.usept3
-	db 0x1F : dw gpsettings.usevgm
-	db 0x26 : dw gpsettings.usemoonmod
-	db 0x7F : dw gpsettings.moonmoddefaultpanning
-	db 0x7A : dw gpsettings.midiuartdelayoverride
-	db 0x61 : dw bomgemoonsettings
-	db 0x20 : dw gpsettings.usemoonmid
-	db 0x11 : dw gpsettings.mididevice
-	db 0x7E : dw gpsettings.moddevice
-	db 0x32 : dw inifileversionsettings
-	db 0x78 : dw gpsettings.slowtfm
-	db 0x3C : dw gpsettings.slowmidiuart
-settingsvarcount=($-settingsvars)/3
+	SETTINGSVARDEF 0x19,gpsettings.usemp3,0
+	SETTINGSVARDEF 0x14,gpsettings.usemwm,0
+	SETTINGSVARDEF 0x74,gpsettings.usept3,0
+	SETTINGSVARDEF 0x1F,gpsettings.usevgm,0
+	SETTINGSVARDEF 0x26,gpsettings.usemoonmod,0
+	SETTINGSVARDEF 0x7F,gpsettings.moonmoddefaultpanning,4
+	SETTINGSVARDEF 0x7A,gpsettings.midiuartdelayoverride,3
+	SETTINGSVARDEF 0x61,bomgemoonsettings,0
+	SETTINGSVARDEF 0x20,gpsettings.usemoonmid,0
+	SETTINGSVARDEF 0x11,gpsettings.mididevice,1
+	SETTINGSVARDEF 0x7E,gpsettings.moddevice,1
+	SETTINGSVARDEF 0x32,inifileversionsettings,0
+	SETTINGSVARDEF 0x78,gpsettings.slowtfm,0
+	SETTINGSVARDEF 0x3C,gpsettings.slowmidiuart,1
+settingsvarcount=($-settingsvars)/SETTINGSVAR
+
+copysettings
+	ld ix,settingsvars
+	ld de,settingsbuffer
+	ld b,settingsvarcount
+.copyloop
+	ld a,(ix+SETTINGSVAR.copysize)
+	or a
+	jr z,.nextvar
+	ld (.copysize),a
+	push bc
+	ld hl,(ix+SETTINGSVAR.gpsettingsvar)
+	ld c,(hl)
+	inc hl
+	ld b,(hl)
+	ld a,b
+	or c
+	jr z,.novalue
+	ld (hl),d
+	dec hl
+	ld (hl),e
+	ld hl,bc
+.copysize=$+1
+	ld bc,0
+	ldir
+.novalue
+	pop bc
+.nextvar
+	push de
+	ld de,SETTINGSVAR
+	add ix,de
+	pop de
+	djnz .copyloop
+	ret
 
 findnextchar
 ;de = ptr

@@ -153,6 +153,10 @@ playerinit
 	ld hl,(ix+GPSETTINGS.drawcustomui)
 	ld (drawcustomui.callback),hl
 	call cleanupvars
+;detect the device only once, later inits use the result stored in GPSETTINGS
+	ld a,(ix+GPSETTINGS.gsstatus)
+	or a
+	jr nz,.detected
 ;	call gssoftreset
 ;b==0 if no reply from GS
 ;	dec b
@@ -162,8 +166,8 @@ playerinit
 ;b==0 if no reply from GS
 	ld a,b
 	cp 1
-	ld hl,nodevicestr
-	ret c
+	ld a,1
+	jr c,.storestatus
 ;get chip id
 	call gsstartcode
 	SC CMDGETCHIPID
@@ -172,6 +176,19 @@ playerinit
 	GD
 	ld (vsversion),a
 	call gscodereset
+	ld a,2
+.storestatus
+	ld ix,(.settingsaddr)
+	ld (ix+GPSETTINGS.gsstatus),a
+	ld a,(vsversion)
+	ld (ix+GPSETTINGS.vsversion),a
+.detected
+	ld a,(ix+GPSETTINGS.gsstatus)
+	cp 2
+	ld hl,nodevicestr
+	ret nz
+	ld a,(ix+GPSETTINGS.vsversion)
+	ld (vsversion),a
 .settingsaddr=$+2
 	ld ix,0
 	ld a,(vsversion)

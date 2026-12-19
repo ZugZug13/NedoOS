@@ -27,10 +27,13 @@ playerinit
 ;ix = GPSETTINGS
 ;a = player page
 ;out: zf=1 if init is successful, hl=init message
-	ld (.settingsaddr),ix
 	ld a,(ix+GPSETTINGS.moonsoundstatus)
 	cp 2
 	ld hl,nodevicestr
+	ret nz
+;check settings before allocating the tables page so that a disabled player doesn't leak it
+	call ismidienabled
+	ld hl,playerdisabledstr
 	ret nz
 ;init additional tables
 	OS_NEWPAGE
@@ -48,11 +51,6 @@ playerinit
 ;start initing vars after the table was copied
 	pop af
 	ld (opl4tablespage),a
-.settingsaddr=$+2
-	ld ix,0
-	call ismidienabled
-	ld hl,playerdisabledstr
-	ret nz
 	call cleanupvars
 	xor a
 	ld hl,initokstr

@@ -64,7 +64,7 @@ playerinit
 	ld (modperiodlookuppage),a
 .settingsaddr=$+2
 	ld ix,0
-	ld a,(ix)
+	ld a,(ix+GPSETTINGS.sharedpages)
 	ld (modfilebufferpage),a
 	call setdefaultpanning
 	call checkmoddevicesettings

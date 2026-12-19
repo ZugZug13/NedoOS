@@ -29,6 +29,7 @@ VSYNC_FREQ = 49 ;Vsync interrupt rate in Hz
 	struct GPSETTINGS
 drawprogresscallback dw 0
 drawcustomui dw 0
+idlemusichook dw 0
 usemp3 dw 0
 usemwm dw 0
 usept3 dw 0
@@ -46,6 +47,8 @@ moonsoundstatus ds 1 ; 0 - no device, 1 - BomgeMoon or MoonSound with old firmwa
 tfmstatus ds 1 ; 0 - no device, 1 - TFM, 2 - slow TFM
 opmstatus ds 1 ; 0 - no device, 1 - single YM2151, 2 - dual YM2151
 opnastatus ds 1 ; 0 - no device, 1 - found YM2608
+gsstatus ds 1 ; 0 - not detected yet, 1 - no device, 2 - GeneralSound/NeoGS found
+vsversion ds 1 ; NeoGS VS10xx chip version, valid if gsstatus is 2
 sharedpages ds 3
 	ends
 
