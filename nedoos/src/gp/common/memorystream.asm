@@ -34,6 +34,7 @@ memorystreamloadfile
 	dec c ;decrease page count because there's no page
 	ld a,MEMORYSTREAMERROR_OOM
 	ld (memorystreamerrorcode),a
+	or a ;zf=0 also when no page was loaded
 	jr .breakloop
 .pageallocated
 .pageindex=$+1

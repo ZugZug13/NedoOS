@@ -37,8 +37,25 @@ effectdata ds 1
 extendedcommand ds 1
 	ends
 
+MODTRIGGERKEYOFF = 1
+MODTRIGGERNOTE = 2
+MODQUIETTOTALLEVEL = 0x40*2+1 ;register 0x50 value of volume 4, quiet enough for a pan change
+	assert {b modvolumetable+4}*2+1 == MODQUIETTOTALLEVEL ;modsetvolume stores the table value*2+1
+
+	struct MODVOICE
+frequency ds 2 ;values of registers 0x38 and 0x20
+writtenfrequency ds 2
+totallevel ds 1
+writtentotallevel ds 1
+wave ds 1 ;wave register value for the next note start, 0 = unchanged
+trigger ds 1 ;MODTRIGGER* for the next modwritevoices
+pan ds 1 ;modpantable value
+pankeyon ds 1 ;register 0x68 as written
+	ends
+
 	struct MODCHANNEL
 index ds 1
+voice MODVOICE
 samplenumber ds 1
 oldsamplenumber ds 1
 notenumberperiod ds 2
@@ -53,7 +70,6 @@ tremolotableposition ds 1
 wavecontrol ds 1
 patternloopstart ds 1
 patternloopcount ds 1
-pankeyon ds 1
 samplefinetune ds 1
 finetuneoverride ds 1
 	ends
@@ -176,6 +192,10 @@ modunload
 
 modplay
 	call modwaittimer
+	ld iy,modplayer.channels
+	ld a,(modinfo.channelcount)
+	ld bc,MODCHANNEL
+	call modwritevoices
 	ld a,(modplayer.speedstep)
 	dec a
 	jp nz,.tn
@@ -215,8 +235,6 @@ modplay
 .finalizenote
 	ld a,(iy+MODCHANNEL.volume)
 	call modsetvolume
-	set 7,(iy+MODCHANNEL.pankeyon)
-	call modflushpankeyon
 	ld de,MODSTEPDATA
 	add ix,de
 	ld e,MODCHANNEL
@@ -441,9 +459,9 @@ modloadsamples
 	ld (modinfo.samplecount),a
 	ld hl,(.sampleaddresslo)
 	ld a,(.sampleaddresshi)
-	ld bc,-(S3MSAMPLEDATASTART%65536)+1023
+	ld bc,(1023-MODSAMPLEDATASTART)&0xffff
 	add hl,bc
-	adc a,-(S3MSAMPLEDATASTART/65536)
+	adc a,((1023-MODSAMPLEDATASTART)>>16)&0xff
 	ld l,h
 	srl a : rr l
 	srl a : rr l
@@ -1019,10 +1037,7 @@ modnewnote
 	ld a,(ix+MODSTEPDATA.period)
 	or (ix+MODSTEPDATA.period+1)
 	ret z
-	xor a
-	call modsetvolume
-	res 7,(iy+MODCHANNEL.pankeyon)
-	call modflushpankeyon
+	ld (iy+MODCHANNEL.voice.trigger),MODTRIGGERNOTE
 	ld hl,(ix+MODSTEPDATA.period)
 	ld (iy+MODCHANNEL.notenumberperiod),hl
 	call modtuneperiod
@@ -1054,7 +1069,7 @@ modtuneperiod
 ;out: hl = period
 	ld a,(iy+MODCHANNEL.finetuneoverride)
 	or a
-	jr nz,$+6
+	jr nz,$+5
 	ld a,(iy+MODCHANNEL.samplefinetune)
 	and 15
 	ret z
@@ -1229,15 +1244,7 @@ modsetsamplenumber
 ;iy = channel data
 ;a = sample number
 	add a,0x7f
-	ld d,a
-	ld a,(iy+MODCHANNEL.index)
-	add a,0x08
-	ld e,a
-	call opl4writewave
-;wait for the header to load
-	in a,(MOON_STAT)
-	and 3
-	jr nz,$-4
+	ld (iy+MODCHANNEL.voice.wave),a
 	ret
 
 modsetfrequency
@@ -1268,43 +1275,123 @@ modsetfrequency
 	ld l,(hl)
 	ld a,(memorystreampages)
 	SETPGC000
-	ld a,(iy+MODCHANNEL.index)
-	add a,0x38
-	ld e,a
-	call opl4writewave
-	ld d,l
-	ld a,e
-	sub 0x18
-	ld e,a
-	jp opl4writewave
+	ld (iy+MODCHANNEL.voice.frequency),d
+	ld (iy+MODCHANNEL.voice.frequency+1),l
+	ret
 
 modsetvolume
 ;iy = channel data
 ;a = volume
 	get_array_value d,modvolumetable
 	sll d
-	ld a,(iy+MODCHANNEL.index)
-	add a,0x50
-	ld e,a
-	jp opl4writewave
+	ld (iy+MODCHANNEL.voice.totallevel),d
+	ret
 
 modsetpanning
 ;iy = channel data
 ;a = panning
-	get_array_value l,modpantable
-	ld a,(iy+MODCHANNEL.pankeyon)
-	and 0x80
-	or l
-	ld (iy+MODCHANNEL.pankeyon),a
+	get_array_value a,modpantable
+	ld (iy+MODCHANNEL.voice.pan),a
 	ret
 
-modflushpankeyon
-;iy = channel data
-	ld d,(iy+MODCHANNEL.pankeyon)
+modwritevoices
+;iy = channel data (MOD or S3M)
+;a = channel count
+;bc = channel data size
+;write the registers that changed and start triggered notes, right after the timer: every write lands at the
+;same time in the tick
+.voiceloop
+	push af
+	ld a,(iy+MODCHANNEL.voice.trigger)
+	or a
+	jr nz,.trigger
+	bit 7,(iy+MODCHANNEL.voice.pankeyon)
+	jr z,.nextvoice
+	ld hl,(iy+MODCHANNEL.voice.frequency)
+	ld de,(iy+MODCHANNEL.voice.writtenfrequency)
+	sbc hl,de ;cf=0 after or a
+	call nz,.writefrequency
+	ld a,(iy+MODCHANNEL.voice.totallevel)
+	cp (iy+MODCHANNEL.voice.writtentotallevel)
+	call nz,.writetotallevel
+;a pan change clicks on a sounding voice, so it waits for a note start or a quiet voice
+	ld a,(iy+MODCHANNEL.voice.pan)
+	xor (iy+MODCHANNEL.voice.pankeyon)
+	and 15
+	call nz,.pendingpan
+.nextvoice
+	add iy,bc
+	pop af
+	dec a
+	jr nz,.voiceloop
+	ret
+;silence, key off, then for a note pitch, wave if changed, volume and key on
+.trigger
+	ld a,0xff
+	call .writetotallevel
+	ld a,(iy+MODCHANNEL.voice.pan)
+	ld (iy+MODCHANNEL.voice.pankeyon),a
+	call .writepankeyon
+	ld a,(iy+MODCHANNEL.voice.trigger)
+	ld (iy+MODCHANNEL.voice.trigger),0
+	dec a
+	jr z,.nextvoice ;MODTRIGGERKEYOFF
+	call .writefrequency
+	ld a,(iy+MODCHANNEL.voice.wave)
+	or a
+	call nz,.writewave
+	ld a,(iy+MODCHANNEL.voice.totallevel)
+	call .writetotallevel
+	set 7,(iy+MODCHANNEL.voice.pankeyon)
+	call .writepankeyon
+	jr .nextvoice
+.pendingpan
+	ld a,(iy+MODCHANNEL.voice.totallevel)
+	cp MODQUIETTOTALLEVEL
+	ret c
+	ld a,(iy+MODCHANNEL.voice.pan)
+	or 0x80
+	ld (iy+MODCHANNEL.voice.pankeyon),a
+.writepankeyon
+	ld d,(iy+MODCHANNEL.voice.pankeyon)
 	ld a,(iy+MODCHANNEL.index)
 	add a,0x68
 	ld e,a
 	jp opl4writewave
+.writefrequency
+	ld hl,(iy+MODCHANNEL.voice.frequency)
+	ld (iy+MODCHANNEL.voice.writtenfrequency),hl
+	ld d,l
+	ld a,(iy+MODCHANNEL.index)
+	add a,0x38
+	ld e,a
+	call opl4writewave
+	ld d,h
+	ld a,e
+	sub 0x18
+	ld e,a
+	jp opl4writewave
+.writetotallevel
+;a = total level
+	ld (iy+MODCHANNEL.voice.writtentotallevel),a
+	ld d,a
+	ld a,(iy+MODCHANNEL.index)
+	add a,0x50
+	ld e,a
+	jp opl4writewave
+.writewave
+;a = wave number
+	ld (iy+MODCHANNEL.voice.wave),0
+	ld d,a
+	ld a,(iy+MODCHANNEL.index)
+	add a,0x08
+	ld e,a
+	call opl4writewave
+;wait for the header to load
+	in a,(MOON_STAT)
+	and 3
+	jr nz,$-4
+	ret
 
 moddefaultpanning
 	db 5,10,10,5

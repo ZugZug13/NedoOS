@@ -2010,7 +2010,7 @@ bomgemoonsettings dw 0
 runplayersetup db 0
 
 playerinfotable
-	dw modstart%65536 : db modstart/65536 : dw modplrsize : dw gpsettings.usemoonmod
+	dw (plrpart1size+modstart)%65536 : db (plrpart1size+modstart)/65536 : dw modplrsize : dw gpsettings.usemoonmod
 	dw mwmstart%65536 : db mwmstart/65536 : dw mwmplrsize : dw gpsettings.usemwm
 	dw mp3start%65536 : db mp3start/65536 : dw mp3plrsize : dw gpsettings.usemp3
 	dw moonmidstart%65536 : db moonmidstart/65536 : dw moonmidsize : dw gpsettings.usemoonmid
@@ -2411,9 +2411,6 @@ currentplaytimestr ds 6
 	assert startplayer <= SYSTEM_MEMORY_END
 
 	org 0
-modstart
-	incbin "moonmod.bin"
-modplrsize=$-modstart
 mwmstart
 	incbin "mwm.bin"
 mwmplrsize=$-mwmstart
@@ -2433,6 +2430,9 @@ pt3plrsize=$-pt3start
 vgmstart
 	incbin "vgm.bin"
 vgmplrsize=$-vgmstart
+modstart
+	incbin "moonmod.bin"
+modplrsize=$-modstart
 plrpart2size=$
 
 	savebin "gp2.plr",0,plrpart2size

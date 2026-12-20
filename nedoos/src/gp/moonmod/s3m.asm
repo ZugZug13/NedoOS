@@ -7,6 +7,10 @@ S3MPATTERNSTEPCOUNT = 64
 S3MMAXORDER = 256
 S3MHEADERADDR = 0xc000
 S3MMINPERIOD = 4
+S3MMAXPERIOD = 29015
+S3MNOSAMPLE = 0xff ;S3MINSTRUMENT.tunefactorshift of an instrument without a sample (real shifts are below 32)
+S3MRETRIGMULTIPLY = 0x40 ;s3mretrigvolumetable: multiplier entries, between the additions 0..16 and -16..-1 (0xf0..0xff)
+	assert S3MRETRIGMULTIPLY > 16 && S3MRETRIGMULTIPLY+32 < 0x80 ;s3mretrig tells multipliers apart with two compares
 
 	struct S3MHEADER
 songname ds 28
@@ -52,27 +56,34 @@ id ds 4
 
 	struct S3MCHANNEL
 index ds 1
+voice MODVOICE
 instrument ds 1
 oldinstrument ds 1
 period ds 2
 note ds 1
 volume ds 1
-tempcommand ds 2
+targetperiod ds 2 ;0 = no tone portamento running
 vibratocommand ds 1
 vibratotableposition ds 1
 tremolocommand ds 1
 tremolotableposition ds 1
-wavecontrol ds 1
-patternloopstart ds 1
-patternloopcount ds 1
-pankeyon ds 1
+wavecontrol ds 1 ;bits 0-2 = S3x data, bits 4-6 = S4x data
 tunefactorcoeff ds 2
 tunefactorshift ds 1
 tunefactorcoeffoverride ds 2
 tunefactorshiftoverride ds 1
 portaspeed ds 1
+tpspeed ds 1
+arpeggiointerval ds 1
+pitchbent ds 1 ;nonzero after vibrato or arpeggio left the frequency off period
 volumeslide ds 1
+tremorcommand ds 1
+tremorcount ds 1 ;bit 7 = at the volume, bits 0-6 = ticks left
+retrigcommand ds 1
+retrigcount ds 1
 	ends
+
+	assert S3MCHANNEL.index == MODCHANNEL.index && S3MCHANNEL.voice == MODCHANNEL.voice ;modwritevoices serves both players
 
 	struct S3MSTEPDATA
 note ds 1
@@ -97,13 +108,21 @@ instnum ds 1
 	struct S3MPLAYER
 patterntableindex ds 1
 patternstepindex ds 1
+jumporder ds 1
+jumpstep ds 1
+patternloopstep ds 1
+patternloopcount ds 1
 arpeggio ds 1
+tick ds 1
 patterndelay ds 1
 speed ds 1
 speedstep ds 1
 channels ds S3MCHANNEL*S3MMAXCHANNELS
 stepdatabuffer ds S3MSTEPDATA*(S3MMAXCHANNELS+1)
 	ends
+
+	assert S3MPLAYER.patternstepindex == S3MPLAYER.patterntableindex+1 && S3MPLAYER.jumpstep == S3MPLAYER.jumporder+1 ;s3mplay and s3mjump copy and compare the positions as words
+	assert S3MPLAYER.tick == S3MPLAYER.arpeggio+1 ;s3mplay clears both as a word
 
 s3mpatterntable equ s3mheader+S3MHEADER
 
@@ -135,6 +154,11 @@ s3mload
 	ld c,0
 .initchloop
 	ld (iy+S3MCHANNEL.index),c
+	ld (iy+S3MCHANNEL.tunefactorshiftoverride),0xff
+;channels start on instrument 1 at volume 0
+	ld a,1
+	call s3mloadinstrument
+	ld (iy+S3MCHANNEL.volume),0
 	ld a,(ix)
 	call s3msetpanning
 	ld de,S3MCHANNEL
@@ -145,8 +169,14 @@ s3mload
 ;init player state
 	ld a,(s3mheader.initialtempo)
 	call s3msetbpm
+	ld a,(s3mheader.globalvol)
+	call s3msetglobalvolume
+	ld a,0x21 ;ld hl,nn
+	ld (s3mplay.updatevolumes),a
 	xor a
 	call s3msetnextstep
+	ld hl,(s3mplayer.patterntableindex)
+	ld (s3mplayer.jumporder),hl
 	ld a,(s3mheader.initialspeed)
 	ld (s3mplayer.speed),a
 	ld a,1
@@ -156,6 +186,23 @@ s3mload
 	ret
 
 s3mloadpatterns
+;out: zf=1 if ok, zf=0 if the order list has no pattern before its first 255
+	ld a,(s3mheader.ordernum)
+	ld b,a
+	or a
+	jr z,.nopattern
+	ld hl,s3mpatterntable
+.findpattern
+	ld a,(hl)
+	inc hl
+	cp 254
+	jr c,.foundpattern
+	jr nz,.nopattern
+	djnz .findpattern
+.nopattern
+	or 1
+	ret
+.foundpattern
 	call getpanningfunc
 	ld (.getpanning),hl
 ;parapointers
@@ -173,8 +220,8 @@ s3mloadpatterns
 ;fill channel tables
 	ld a,(s3mheader.pattnum)
 	ld e,a
-	add hl,hl
-	add hl,hl
+	add hl,de
+	add hl,de
 	ld de,s3minfo.choffset
 	ld bc,s3minfo.chpanning
 	ld ix,s3mheader.chsettings
@@ -224,11 +271,17 @@ s3mloadpatterns
 	ret
 
 getpanningfunc
+;out: hl = channel panning routine (a = channel settings, hl = default panning entry; out: a = panning)
+	ld a,(s3mheader.mastermult)
+	rla
+	ld hl,.chsetttingspanning
+	jr c,$+5
+	ld hl,.monopanning
 	ld a,(s3mheader.panningmagic)
 	cp 252
+	ret nz
+	ld (.undefinedpanning),hl
 	ld hl,.readdefaultpanning
-	ret z
-	ld hl,.chsetttingspanning
 	ret
 .chsetttingspanning
 	cp 8
@@ -236,7 +289,13 @@ getpanningfunc
 	ret c
 	ld a,0x0c
 	ret
+.monopanning
+	ld a,0x08
+	ret
 .readdefaultpanning
+	bit 5,(hl)
+.undefinedpanning=$+1
+	jp z,0
 	ld a,(hl)
 	and 15
 	ret
@@ -318,6 +377,16 @@ filereadoffset ds 4
 s3mloadsamples
 ;output: zf=1 if samples are loaded, zf=0 otherwise
 	ld (.savedsp),sp
+;file version 2 has unsigned samples, version 1 signed ones
+	ld a,(s3mheader.fileversion)
+	cp 2
+	ld a,0x80
+	jr z,$+3
+	xor a
+	ld (.signconversion8),a
+	ld (.signconversion8last),a
+	ld (.signconversion16),a
+	ld (.signconversion16last),a
 .filename=$+1
 	ld de,0
 	call openstream_file
@@ -364,6 +433,9 @@ s3mloadsamples
 	ld (hl),d
 	inc hl
 	push hl
+	ld a,(ix+S3MINSTRUMENT.volume)
+	clamp_volume_in_a
+	ld (ix+S3MINSTRUMENT.volume),a
 ;start filling wavetable entry
 	bit 0,(ix+S3MINSTRUMENT.flags)
 	jr z,.noloop
@@ -385,9 +457,9 @@ s3mloadsamples
 	ld (iy+ 5),h ;end hi
 	ld (iy+ 6),l ;end lo
 	ld (iy+ 7),0x00 ;LFO, VIB
-	ld (iy+ 8),0xf0 ;AR, D1R
+	ld (iy+ 8),0xd0 ;AR, D1R: AR 13 fades a note in over 0.8 ms against clicks (15 = instant)
 	ld (iy+ 9),0xff ;DL, D2R
-	ld (iy+10),0x0f ;rate correction, RR
+	ld (iy+10),0xff ;rate correction off (the attack time stays the same in every octave), RR
 	ld (iy+11),0x00 ;AM
 .sampleaddresslo=$+1
 	ld hl,0
@@ -402,11 +474,19 @@ s3mloadsamples
 	ld (iy+0),a ;8/16 bits data, addr hi
 	ld (iy+1),h ;addr mi
 	ld (iy+2),l ;addr lo
+;only type 1 has a sample (AdLib instruments are empty)
+	ld a,(ix+S3MINSTRUMENT.type)
+	dec a
+	jr nz,.nosample
 	ld bc,(ix+S3MINSTRUMENT.length)
 	ld a,b
 	or c
-	jp z,.nextsample
-;upload sample
+	jr nz,.uploadsample
+.nosample
+	ld (ix+S3MINSTRUMENT.tunefactorshift),S3MNOSAMPLE
+	xor a
+	jp .nextsample
+.uploadsample
 	push de
 	push hl
 	ld a,c
@@ -443,6 +523,7 @@ s3mloadsamples
 	inc hl
 	opl4_wait
 	ld a,d
+.signconversion8=$+1
 	add a,0x80
 	out (MOON_WDAT),a
 	djnz .uploadloop8bits
@@ -451,6 +532,7 @@ s3mloadsamples
 ;duplicate the last data sample
 	opl4_wait
 	ld a,d
+.signconversion8last=$+1
 	add a,0x80
 	out (MOON_WDAT),a
 	jr .doneupload
@@ -465,6 +547,7 @@ s3mloadsamples
 	inc hl
 	opl4_wait
 	ld a,d
+.signconversion16=$+1
 	add a,0x80
 	out (MOON_WDAT),a
 	opl4_wait
@@ -475,6 +558,7 @@ s3mloadsamples
 	jr nz,.uploadloop16bits
 	opl4_wait
 	ld a,d
+.signconversion16last=$+1
 	add a,0x80
 	out (MOON_WDAT),a
 	opl4_wait
@@ -534,9 +618,9 @@ s3mloadsamples
 	ld (s3minfo.instnum),a
 	ld hl,(.sampleaddresslo)
 	ld a,(.sampleaddresshi)
-	ld bc,-(S3MSAMPLEDATASTART%65536)+1023
+	ld bc,(1023-S3MSAMPLEDATASTART)&0xffff
 	add hl,bc
-	adc a,-(S3MSAMPLEDATASTART/65536)
+	adc a,((1023-S3MSAMPLEDATASTART)>>16)&0xff
 	ld l,h
 	srl a : rr l
 	srl a : rr l
@@ -567,41 +651,64 @@ s3munload
 
 s3mplay
 	call s3mwaittimer
+	ld iy,s3mplayer.channels
+	ld a,(s3minfo.chnum)
+	ld bc,S3MCHANNEL
+	call modwritevoices
+;call (0xcd) on the tick after Vxx
+.updatevolumes
+	ld hl,s3mupdatevolumes
 	ld a,(s3mplayer.speedstep)
 	dec a
 	jp nz,.tn
-	ld a,(s3mplayer.speed)
-	ld (s3mplayer.speedstep),a
+;row tick, also on pattern delay repeats: tick and arpeggio phase restart
+	ld hl,0
+	ld (s3mplayer.arpeggio),hl
 	ld a,(s3mplayer.patterndelay)
 	or a
 	jr z,.nopatterndelay
 	dec a
 	ld (s3mplayer.patterndelay),a
-	ret
+	jr .setspeedstep
 .nopatterndelay
+	call s3mjump
 	call s3mreadstepdata
+	ld hl,(s3mplayer.patterntableindex)
+	ld (s3mplayer.jumporder),hl
+	xor a
+	ld (s3mhandlecommandT0.patternbreak),a
 	ld ix,s3mplayer.stepdatabuffer
 	ld iy,s3mplayer.channels
 	ld a,(s3minfo.chnum)
 .t0loop	push af
-	ld (iy+S3MCHANNEL.tunefactorshiftoverride),0xff
-	call s3msetinstrument
-	call s3mhandlecommandT0
 	ld d,(ix+S3MSTEPDATA.effectcommand)
 	ld e,(ix+S3MSTEPDATA.extendedcommand)
 	ld hl,0x130d
 	sub hl,de
-	call nz,s3mnewnote
+	jr z,.notedelay
+.startstep
+	call s3msetinstrument
+	call s3mnewnote
 	ld a,(ix+S3MSTEPDATA.volume)
 	cp 255
 	jr z,.novolumecmd
 	clamp_volume_in_a
 	ld (iy+S3MCHANNEL.volume),a
 .novolumecmd
+;the row starts at period and volume; H/K/U keep the vibrato pitch, R/I the volume unless an instrument or volume is given
+	ld a,(iy+S3MCHANNEL.pitchbent)
+	or a
+	call nz,s3mresetpitch
+	ld a,(ix+S3MSTEPDATA.effectcommand)
+	cp 18
+	jr z,.keepvolume
+	cp 9
+	jr z,.keepvolume
+.resetvolume
 	ld a,(iy+S3MCHANNEL.volume)
 	call s3msetvolume
-	set 7,(iy+S3MCHANNEL.pankeyon)
-	call s3mflushpankeyon
+.effects
+	call s3mhandlecommandT0
 	ld de,S3MSTEPDATA
 	add ix,de
 	ld e,S3MCHANNEL
@@ -609,8 +716,28 @@ s3mplay
 	pop af
 	dec a
 	jp nz,.t0loop
+;after the row: Axx sets the speed of its own row
+.setspeedstep
+	ld a,(s3mplayer.speed)
+	ld (s3mplayer.speedstep),a
 	ret
+.keepvolume
+	ld a,(ix+S3MSTEPDATA.instrument)
+	or a
+	jr nz,.resetvolume
+	ld a,(ix+S3MSTEPDATA.volume)
+	inc a
+	jr nz,.resetvolume
+	jr .effects
+;SDx leaves instrument, note and volume column for tick x, SD0 plays them now
+.notedelay
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	jr z,.startstep
+	jr .novolumecmd
 .tn	ld (s3mplayer.speedstep),a
+	ld hl,s3mplayer.tick
+	inc (hl)
 	ld a,(s3mplayer.arpeggio)
 	inc a
 	cp 3
@@ -637,6 +764,9 @@ s3msetinstrument
 	ld a,(ix+S3MSTEPDATA.instrument)
 	or a
 	ret z
+s3mloadinstrument
+;iy = channel data
+;a = instrument number
 	ld (iy+S3MCHANNEL.instrument),a
 	dec a
 	ld hl,(s3minfo.instparapointers)
@@ -649,21 +779,42 @@ s3msetinstrument
 	ld d,(hl)
 	push ix
 	ld ix,de
+	ld a,(ix+S3MINSTRUMENT.tunefactorshift)
+	cp S3MNOSAMPLE
+	jr z,.nosample
+	ld (iy+S3MCHANNEL.tunefactorshift),a
 	ld de,(ix+S3MINSTRUMENT.tunefactorcoeff)
 	ld (iy+S3MCHANNEL.tunefactorcoeff),de
-	ld a,(ix+S3MINSTRUMENT.tunefactorshift)
-	ld (iy+S3MCHANNEL.tunefactorshift),a
+.setvolume
 	ld a,(ix+S3MINSTRUMENT.volume)
 	ld (iy+S3MCHANNEL.volume),a
-	ld (iy+S3MCHANNEL.vibratotableposition),0
 	pop ix
 	ret
+;without a sample the volume still loads, notes keep the old one playing (s3mnewnote ignores instrument 0)
+.nosample
+	ld (iy+S3MCHANNEL.instrument),0
+	jr .setvolume
+
+s3mresetpitch
+;ix = step data
+;iy = channel data
+	ld a,(ix+S3MSTEPDATA.effectcommand)
+	cp 8
+	ret z
+	cp 11
+	ret z
+	cp 21
+	ret z
+	xor a
+	ld (iy+S3MCHANNEL.pitchbent),a
+	ld hl,(iy+S3MCHANNEL.period)
+	jp s3msetfrequency
 
 s3mhandlecommandT0
 ;ix = step data
 ;iy = channel data
 	ld a,(ix+S3MSTEPDATA.effectcommand)
-	cp 23
+	cp 25
 	ret nc
 	ld b,a
 	add a,a
@@ -673,14 +824,14 @@ s3mhandlecommandT0
 	jr $
 	ret : ds 2          ;  0 -
 	jp .doeffectA       ;  1 [Set Speed]
-	ret : ds 2          ;  2 [Pattern Jump]
-	ret : ds 2          ;  3 [Pattern Break]
+	jp .doeffectB       ;  2 [Pattern Jump]
+	jp .doeffectC       ;  3 [Pattern Break]
 	jp s3mvolumeslideT0 ;  4 [Volume Slide/Fine Volume Slide up/down]
 	jp .doeffectE       ;  5 [Porta Down/Fine Porta Down/Xtra Fine Porta]
 	jp .doeffectF       ;  6 [Porta Up/Fine Porta Up/Extra Fine Porta Down]
-	ret : ds 2          ;  7 [Porta to note]
+	jp .doeffectG       ;  7 [Porta to note]
 	jp .doeffectH       ;  8 [Vibrato]
-	ret : ds 2          ;  9 [Tremor]
+	jp .doeffectI       ;  9 [Tremor]
 	jp .doeffectJ       ; 10 [Arpeggio]
 	jp s3mvolumeslideT0 ; 11 [Vibrato+Volume Slide]
 	jp s3mvolumeslideT0 ; 12 [Porta+Volume Slide]
@@ -688,39 +839,62 @@ s3mhandlecommandT0
 	ret : ds 2          ; 14 -
 	ret : ds 2          ; 15 [Sample Offset]
 	ret : ds 2          ; 16 -
-	ret : ds 2          ; 17 [Retrig + Volume Slide]
+	jp .doeffectQ       ; 17 [Retrig + Volume Slide]
 	jp .doeffectR       ; 18 [Tremolo]
 	jp .doeffectS       ; 19 [Extended Command]
 	jp .doeffectT       ; 20 [Set Tempo]
 	jp .doeffectU       ; 21 [Fine Vibrato]
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;; 22 [Global Volume]
-	ret
+	jp .doeffectV       ; 22 [Global Volume]
+	ret : ds 2          ; 23 -
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;; 24 [Panning]
+;00-80 left to right, above 80 mirrored ("from behind")
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	jp p,$+4
+	cpl
+	rrca
+	rrca
+	rrca
+	and 15
+	jp s3msetpanning
+;channels before this one keep the old global volume until the next tick
+.doeffectV
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	call s3msetglobalvolume
+	ld a,0xcd ;call
+	ld (s3mplay.updatevolumes),a
+	ld a,(iy+S3MCHANNEL.volume)
+	jp s3msetvolume
 .doeffectR
-	ld b,(ix+S3MSTEPDATA.effectdata)
-	ld c,(iy+S3MCHANNEL.tremolocommand)
-	ld a,b
-	and 0xf0
-	jr z,.skiptremolohi
-	xor c
-	and 0xf0
-	xor c
-	ld c,a
-.skiptremolohi
-	ld a,b
-	and 15
-	jr z,.skiptremololo
-	xor c
-	and 15
-	xor c
-	ld c,a
-.skiptremololo
-	ld (iy+S3MCHANNEL.tremolocommand),c
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	ret z
+	ld (iy+S3MCHANNEL.tremolocommand),a
+	ret
+.doeffectI
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	ret z
+	ld (iy+S3MCHANNEL.tremorcommand),a
+	ret
+.doeffectQ
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	jr z,$+5
+	ld (iy+S3MCHANNEL.retrigcommand),a
+	jp s3mretrig
+.doeffectG
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	ret z
+	ld (iy+S3MCHANNEL.tpspeed),a
 	ret
 .doeffectJ
-	xor a
-	ld (s3mplayer.arpeggio),a
-	ld hl,(iy+S3MCHANNEL.period)
-	jp s3msetfrequency
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	ret z
+	ld (iy+S3MCHANNEL.arpeggiointerval),a
+	ret
 .doeffectE
 	ld a,(ix+S3MSTEPDATA.effectdata)
 	or a
@@ -759,40 +933,67 @@ s3mhandlecommandT0
 	add hl,hl
 	ex de,hl
 	jp s3mportaup.slide
+;nonzero data sets the depth, and the speed if it isn't 0
 .doeffectH
 .doeffectU
-	ld a,(ix+S3MSTEPDATA.note)
-	cp 254
-	jr nc,.skipnote
-	ld bc,(iy+S3MCHANNEL.period)
-	ld (iy+S3MCHANNEL.tempcommand),bc
-.skipnote
-	ld b,(ix+S3MSTEPDATA.effectdata)
-	ld c,(iy+S3MCHANNEL.vibratocommand)
-	ld a,b
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	ret z
+	cp 0x10
+	jr nc,.setvibrato
+	ld b,a
+	ld a,(iy+S3MCHANNEL.vibratocommand)
 	and 0xf0
-	jr z,.skipvibratohi
-	xor c
-	and 0xf0
-	xor c
-	ld c,a
-.skipvibratohi
-	ld a,b
-	and 15
-	jr z,.skipvibratolo
-	xor c
-	and 15
-	xor c
-	ld c,a
-.skipvibratolo
-	ld (iy+S3MCHANNEL.vibratocommand),c
+	or b
+.setvibrato
+	ld (iy+S3MCHANNEL.vibratocommand),a
 	ret
 .doeffectA
 	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	ret z
 	ld (s3mplayer.speed),a
+	ret
+;B, C and SBx change jumporder/jumpstep, the position of the row before the next one (s3mjump)
+.doeffectB
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	dec a
+	ld l,a
+	ld h,S3MPATTERNSTEPCOUNT-1
+	ld (s3mplayer.jumporder),hl
+	ret
+.doeffectC
+.patternbreak=$+1
+	ld a,0
+	or a
+	ret nz
+	inc a
+	ld (.patternbreak),a
+	ld hl,s3mplayer.jumporder
+	inc (hl)
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	ld b,a
+	and 0xf0
+	xor b
+	ld c,a
+	xor b
+	rrca
+	rrca
+	rrca
+	rrca
+	add a,a
+	ld b,a
+	add a,a
+	add a,a
+	add a,b
+	add a,c
+	dec a
+	ld (s3mplayer.jumpstep),a
 	ret
 .doeffectT
 	ld a,(ix+S3MSTEPDATA.effectdata)
+	cp 0x21
+	ret c
 	jp s3msetbpm
 .doeffectS
 	ld a,(ix+S3MSTEPDATA.extendedcommand)
@@ -812,17 +1013,20 @@ s3mhandlecommandT0
 	ret : ds 2    ;  7 -
 	jp .doexteff8 ;  8 [Set Pan Position]
 	ret : ds 2    ;  9 -
-	jp .doexteffA ; 10 [Stereo Control]
-	ret : ds 2    ; 11 [Pattern Loop]
-	jp .doexteffC ; 12 [Cut Note]
-	jp .doexteffD ; 13 [Delay Note]
+	ret : ds 2    ; 10 [Stereo Control]
+	jp .doexteffB ; 11 [Pattern Loop]
+	ret : ds 2    ; 12 [Cut Note]
+	ret : ds 2    ; 13 [Delay Note]
 	jp .doexteffE ; 14 [Pattern Delay]
 	ret           ; 15 [Funk Repeat]
 .doexteff8
-.doexteffA
 	ld a,(ix+S3MSTEPDATA.effectdata)
 	jp s3msetpanning
+;S2x retunes the row's note (already started) and the channel until the next note
 .doexteff2
+	ld a,(ix+S3MSTEPDATA.note)
+	cp 254
+	ret nc
 	ld a,(ix+S3MSTEPDATA.effectdata)
 	ld b,a
 	add a,a
@@ -834,43 +1038,58 @@ s3mhandlecommandT0
 	inc hl
 	ld a,(hl)
 	ld (iy+S3MCHANNEL.tunefactorshiftoverride),a
-	ret
+	ld a,(ix+S3MSTEPDATA.note)
+	call s3mnotetoperiod
+	call s3mtuneperiod
+	ld (iy+S3MCHANNEL.period),hl
+	jp s3msetfrequency
 .doexteff3
 	ld a,(iy+S3MCHANNEL.wavecontrol)
-	ld b,(ix+S3MSTEPDATA.effectdata)
-	and 0xfc
+	and 0xf0
+	ld b,a
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	and 7
 	or b
 	ld (iy+S3MCHANNEL.wavecontrol),a
-	ld (iy+S3MCHANNEL.vibratotableposition),0
 	ret
 .doexteff4
 	ld a,(iy+S3MCHANNEL.wavecontrol)
-	ld b,(ix+S3MSTEPDATA.effectdata)
-	sla b
-	sla b
-	and 0xf3
+	and 0x0f
+	ld b,a
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	and 7
+	rlca
+	rlca
+	rlca
+	rlca
 	or b
 	ld (iy+S3MCHANNEL.wavecontrol),a
-	ld (iy+S3MCHANNEL.tremolotableposition),0
-	ret
-.doexteffC
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	or a
-	jr z,.channeloff
-	ld (iy+S3MCHANNEL.tempcommand),a
-	ret
-.channeloff
-	ld (iy+S3MCHANNEL.volume),a
-	jp s3msetvolume
-.doexteffD
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	or a
-	ret z
-	ld (iy+S3MCHANNEL.tempcommand),a
 	ret
 .doexteffE
 	ld a,(ix+S3MSTEPDATA.effectdata)
 	ld (s3mplayer.patterndelay),a
+	ret
+.doexteffB
+	ld a,(ix+S3MSTEPDATA.effectdata)
+	or a
+	jr nz,.patternloop
+	ld a,(s3mplayer.jumpstep)
+	ld (s3mplayer.patternloopstep),a
+	ret
+.patternloop
+	ld hl,s3mplayer.patternloopcount
+	ld b,(hl)
+	dec b
+	jp m,.startpatternloop
+	ld (hl),b
+	ret z
+	jr .looppattern
+.startpatternloop
+	ld (hl),a
+.looppattern
+	ld a,(s3mplayer.patternloopstep)
+	dec a
+	ld (s3mplayer.jumpstep),a
 	ret
 
 s3mhandlecommandTN
@@ -887,14 +1106,14 @@ s3mhandlecommandTN
 	jr $
 	ret : ds 2       ;  0 -
 	ret : ds 2       ;  1 [Set Speed]
-	jp .effectB      ;  2 [Pattern Jump]
-	jp .effectC      ;  3 [Pattern Break]
+	ret : ds 2       ;  2 [Pattern Jump]
+	ret : ds 2       ;  3 [Pattern Break]
 	jp s3mvolumeslideTN ; 4 [Volume Slide/Fine Volume Slide up/down]
 	jp s3mportadown  ;  5 [Porta Down/Fine Porta Down/Xtra Fine Porta]
 	jp s3mportaup    ;  6 [Porta Up/Fine Porta Up/Extra Fine Porta Down]
 	jp s3mtoneporta  ;  7 [Porta to note]
 	jp s3mvibrato    ;  8 [Vibrato]
-	ret : ds 2       ;  9 [Tremor]
+	jp s3mtremor     ;  9 [Tremor]
 	jp .doeffectJ    ; 10 [Arpeggio]
 	jp .doeffectK    ; 11 [Vibrato+Volume Slide]
 	jp .doeffectL    ; 12 [Porta+Volume Slide]
@@ -902,7 +1121,7 @@ s3mhandlecommandTN
 	ret : ds 2       ; 14 -
 	ret : ds 2       ; 15 [Sample Offset]
 	ret : ds 2       ; 16 -
-	ret : ds 2       ; 17 [Retrig + Volume Slide]
+	jp s3mretrig     ; 17 [Retrig + Volume Slide]
 	jp s3mtremolo    ; 18 [Tremolo]
 	jp .doeffectS    ; 19 [Extended Command]
 	ret : ds 2       ; 20 [Set Tempo]
@@ -916,9 +1135,8 @@ s3mhandlecommandTN
 	call s3mtoneporta
 	jp s3mvolumeslideTN
 .doeffectJ
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	or a
-	ret z
+	ld (iy+S3MCHANNEL.pitchbent),a ;a = table offset, nonzero
+	ld a,(iy+S3MCHANNEL.arpeggiointerval)
 	ld hl,(s3mplayer.arpeggio)
 	dec l
 	jr z,.datahi
@@ -938,40 +1156,6 @@ s3mhandlecommandTN
 	call s3mnotetoperiod
 	call s3mtuneperiod
 	jp s3msetfrequency
-.effectB
-	ld a,(s3mplayer.speedstep)
-	dec a
-	ret nz
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	call s3mskipmarkers
-	ld (s3mplayer.patterntableindex),a
-	xor a
-	jp s3msetnextstep
-.effectC
-	ld a,(s3mplayer.speedstep)
-	dec a
-	ret nz
-	ld a,(s3mplayer.patterntableindex)
-	inc a
-	call s3mskipmarkers
-	ld (s3mplayer.patterntableindex),a
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	ld b,a
-	and 0xf0
-	xor b
-	ld c,a
-	xor b
-	rrca
-	rrca
-	rrca
-	rrca
-	add a,a
-	ld b,a
-	add a,a
-	add a,a
-	add a,b
-	add a,c
-	jp s3msetnextstep
 .doeffectS
 	ld a,(ix+S3MSTEPDATA.extendedcommand)
 	ld b,a
@@ -991,100 +1175,102 @@ s3mhandlecommandTN
 	ret : ds 2    ;  8 [Set Pan Position]
 	ret : ds 2    ;  9 -
 	ret : ds 2    ; 10 [Stereo Control]
-	jp .doexteffB ; 11 [Pattern Loop]
+	ret : ds 2    ; 11 [Pattern Loop]
 	jp .doexteffC ; 12 [Cut Note]
 	jp .doexteffD ; 13 [Delay Note]
 	ret : ds 2    ; 14 [Pattern Delay]
 	ret           ; 15 [Funk Repeat]
-.doexteffB
-	ld a,(s3mplayer.speedstep)
-	dec a
-	ret nz
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	or a
-	jr nz,.checkloopcount
-	ld a,(s3mplayer.patternstepindex)
-	ld (iy+S3MCHANNEL.patternloopstart),a
-	ret
-.checkloopcount
-	ld b,(iy+S3MCHANNEL.patternloopcount)
-	inc b
-	cp b
-	jr c,.restartloop
-	ld (iy+S3MCHANNEL.patternloopcount),b
-	ret z
-	ld a,(iy+S3MCHANNEL.patternloopstart)
-	jp s3msetnextstep
-.restartloop
-	ld (iy+S3MCHANNEL.patternloopcount),0
-	ld a,(iy+S3MCHANNEL.patternloopstart)
-	jp s3msetnextstep
+;SCx and SDx act on tick x of the row
 .doexteffC
-	ld a,(iy+S3MCHANNEL.tempcommand)
-	or a
-	ret z
-	dec a
-	ld (iy+S3MCHANNEL.tempcommand),a
+	ld a,(s3mplayer.tick)
+	cp (ix+S3MSTEPDATA.effectdata)
 	ret nz
+	xor a
 	ld (iy+S3MCHANNEL.volume),a
 	jp s3msetvolume
 .doexteffD
-	ld a,(iy+S3MCHANNEL.tempcommand)
-	or a
-	ret z
-	dec a
-	ld (iy+S3MCHANNEL.tempcommand),a
+	ld a,(s3mplayer.tick)
+	cp (ix+S3MSTEPDATA.effectdata)
 	ret nz
-	jp s3mnewnote
+	call s3msetinstrument
+	call s3mnewnote
+	ld a,(ix+S3MSTEPDATA.volume)
+	cp 255
+	jr z,.delayedvolume
+	clamp_volume_in_a
+	ld (iy+S3MCHANNEL.volume),a
+	jp s3msetvolume
+.delayedvolume
+	ld a,(iy+S3MCHANNEL.volume)
+	jp s3msetvolume
 
 s3mnewnote
 ;ix = step data
 ;iy = channel data
-	ld a,(iy+S3MCHANNEL.instrument)
-	or a
-	ret z
-	ld a,(ix+S3MSTEPDATA.effectcommand)
-	cp 0x07
-	jr z,.effectG
-	cp 0x0C
-	jr z,.effectL
-	ld a,(ix+S3MSTEPDATA.note)
-	inc a
-	ret z
-	xor a
-	call s3msetvolume
-	res 7,(iy+S3MCHANNEL.pankeyon)
-	call s3mflushpankeyon
 	ld a,(ix+S3MSTEPDATA.note)
 	cp 254
-	jr nz,.validnote
+	jr c,.validnote
+	ret nz
+;^^ keys off, also with tone portamento
+	ld (iy+S3MCHANNEL.voice.trigger),MODTRIGGERKEYOFF
 	ld (iy+S3MCHANNEL.volume),0
 	ret
 .validnote
-	ld (iy+S3MCHANNEL.note),a
+	ld b,a
+	ld a,(iy+S3MCHANNEL.instrument)
+	or a
+	ret z
+	ld (iy+S3MCHANNEL.note),b
+	ld (iy+S3MCHANNEL.tunefactorshiftoverride),0xff
+;the note restarts the retrig and tremor counts, and the vibrato and tremolo phases unless S3x/S4x bit 2 keeps them
+	ld a,(iy+S3MCHANNEL.wavecontrol)
+	and 0x44
+	jr nz,.keepphases
+	ld (iy+S3MCHANNEL.vibratotableposition),a
+	ld (iy+S3MCHANNEL.tremolotableposition),a
+.resetcounts
+	ld (iy+S3MCHANNEL.retrigcount),a
+	ld (iy+S3MCHANNEL.tremorcount),a
+	ld a,(ix+S3MSTEPDATA.effectcommand)
+	cp 0x07
+	jr z,.toneporta
+	cp 0x0C
+	jr z,.toneporta
+.startnote
+	ld (iy+S3MCHANNEL.voice.trigger),MODTRIGGERNOTE
+	ld a,b
 	call s3mnotetoperiod
 	call s3mtuneperiod
 	ld (iy+S3MCHANNEL.period),hl
 	call s3msetfrequency
+	xor a
+	ld (iy+S3MCHANNEL.targetperiod),a
+	ld (iy+S3MCHANNEL.targetperiod+1),a
+	ld (iy+S3MCHANNEL.pitchbent),a
 	ld a,(iy+S3MCHANNEL.instrument)
 	cp (iy+S3MCHANNEL.oldinstrument)
 	ret z
 	ld (iy+S3MCHANNEL.oldinstrument),a
 	jp s3msetsamplenumber
-.effectG
-	ld a,(ix+S3MSTEPDATA.effectdata)
-	or a
-	jr z,.effectL
-	ld (iy+S3MCHANNEL.portaspeed),a
-.effectL
-	ld a,(ix+S3MSTEPDATA.note)
-	cp 254
-	ret nc
-	ld (iy+S3MCHANNEL.note),a
+;tone portamento on a stopped voice starts the note
+.toneporta
+	bit 7,(iy+S3MCHANNEL.voice.pankeyon)
+	jr z,.startnote
+	ld a,b
 	call s3mnotetoperiod
 	call s3mtuneperiod
-	ld (iy+S3MCHANNEL.tempcommand),hl
+	ld (iy+S3MCHANNEL.targetperiod),hl
 	ret
+.keepphases
+	ld c,a
+	xor a
+	bit 2,c
+	jr nz,$+5
+	ld (iy+S3MCHANNEL.vibratotableposition),a
+	bit 6,c
+	jr nz,.resetcounts
+	ld (iy+S3MCHANNEL.tremolotableposition),a
+	jr .resetcounts
 
 s3mskipmarkers
 ;intput: a = pattern table index
@@ -1096,17 +1282,20 @@ s3mskipmarkers
 	ld hl,s3mpatterntable
 	add hl,de
 .loop	cp b
-	jr c,$+6
-	xor a
-	ld hl,s3mpatterntable
+	jr nc,.restart
 	ld c,a
 	ld a,(hl)
 	cp 254
 	ld a,c
 	ret c
+	jr nz,.restart ;255 restarts the song
 	inc hl
 	inc a
-	jp .loop
+	jr .loop
+.restart
+	xor a
+	ld hl,s3mpatterntable
+	jr .loop
 
 s3mgetpatternpos
 ;a = pattern table index
@@ -1119,11 +1308,13 @@ s3mgetpatternpos
 	ld hl,(s3minfo.pattparapointers)
 	add hl,de
 	add hl,de
-;parapointer
+;parapointer, 0 = empty pattern
 	ld a,(hl)
 	inc hl
 	ld h,(hl)
 	ld l,a
+	or h
+	ld (s3mreadstepdata.patternpresent),a
 	xor a
 	add hl,hl : rla
 	add hl,hl : rla
@@ -1144,6 +1335,27 @@ memorystreamnextpagewrap
 	set 7,h
 	ret
 
+s3mjump
+;out: memory stream at the row after jumporder/jumpstep, if the last row's effects changed them
+	ld hl,(s3mplayer.jumporder)
+	ld de,(s3mplayer.patterntableindex)
+	sub hl,de
+	ret z
+	add hl,de
+	inc h
+	ld a,h
+	cp S3MPATTERNSTEPCOUNT
+	jr c,.setorder
+	inc l
+	xor a
+.setorder
+	ld (s3mplayer.jumpstep),a
+	ld a,l
+	call s3mskipmarkers
+	ld (s3mplayer.patterntableindex),a
+	ld a,(s3mplayer.jumpstep)
+	jp s3msetnextstep
+
 s3msetnextstep
 ;a = step index
 ;output: memory stream at patterntableindex/patternstepindex
@@ -1152,10 +1364,14 @@ s3msetnextstep
 	ld a,(s3mplayer.patterntableindex)
 	call s3mgetpatternpos
 	call memorystreamseek
+	ld a,(s3mreadstepdata.patternpresent)
+	or a
+	ret z
 	ld a,(s3mplayer.patternstepindex)
 	inc a
 	ret z
 	ld b,a
+	ld d,0 ;memorystreamseek leaves d != 0
 	ld hl,(memorystreamcurrentaddr)
 .steploop
 	ld a,(hl)
@@ -1210,6 +1426,10 @@ s3mreadstepdata
 	ld bc,(s3minfo.chinitsize)
 	ldir
 ;read data
+.patternpresent=$+1
+	ld a,0
+	or a
+	ret z
 	ld hl,(memorystreamcurrentaddr)
 	memory_stream_read_byte a
 	or a
@@ -1350,6 +1570,10 @@ s3msetfrequency
 	ld a,h
 	sub 0x10
 	jp c,.firsthalf
+;periods from 36864 play the table's last entry
+	jp p,$+7
+	ld a,0x7f
+	ld l,0xff
 ;(hl-4096)/8+4096
 	srl a : rr l
 	srl a : rr l
@@ -1366,15 +1590,9 @@ s3msetfrequency
 	ld l,(hl)
 	ld a,(memorystreampages)
 	SETPGC000
-	ld a,(iy+S3MCHANNEL.index)
-	add a,0x38
-	ld e,a
-	call opl4writewave
-	ld d,l
-	ld a,e
-	sub 0x18
-	ld e,a
-	jp opl4writewave
+	ld (iy+S3MCHANNEL.voice.frequency),d
+	ld (iy+S3MCHANNEL.voice.frequency+1),l
+	ret
 
 s3mportaup
 ;iy = channel data
@@ -1390,7 +1608,8 @@ s3mportaup
 	ld d,a
 .slide	ld hl,(iy+S3MCHANNEL.period)
 	sub hl,de
-	jr c,.clamp
+	jr c,.voiceoff
+	jr z,.voiceoff
 	ex de,hl
 	ld hl,-S3MMINPERIOD
 	add hl,de
@@ -1399,6 +1618,15 @@ s3mportaup
 .clamp	ld hl,S3MMINPERIOD
 	ld (iy+S3MCHANNEL.period),hl
 	jp s3msetfrequency
+;below period 1 the voice stops
+.voiceoff
+	ld a,(iy+S3MCHANNEL.voice.trigger)
+	or a
+	jr nz,.keyoff
+	bit 7,(iy+S3MCHANNEL.voice.pankeyon)
+	jr z,.clamp
+.keyoff	ld (iy+S3MCHANNEL.voice.trigger),MODTRIGGERKEYOFF
+	jr .clamp
 
 s3mportadown
 ;iy = channel data
@@ -1415,127 +1643,204 @@ s3mportadown
 .slide	ld hl,(iy+S3MCHANNEL.period)
 	add hl,de
 	ex de,hl
-	ld hl,-36000
+	ld hl,-(S3MMAXPERIOD+1)
 	add hl,de
 	ex de,hl
 	jr nc,$+5
-	ld hl,35999
+	ld hl,S3MMAXPERIOD
 	ld (iy+S3MCHANNEL.period),hl
 	jp s3msetfrequency
 
 s3mtoneporta
 ;iy = channel data
-	ld hl,(iy+S3MCHANNEL.period)
-	ld bc,(iy+S3MCHANNEL.tempcommand)
-	ld de,hl
-	sub hl,bc
-	ex de,hl
-	jp z,s3msetfrequency ;period == tempcommand
-	ld e,(iy+S3MCHANNEL.portaspeed)
+	ld bc,(iy+S3MCHANNEL.targetperiod)
+	ld a,b
+	or c
+	ret z
+	ld e,(iy+S3MCHANNEL.tpspeed)
 	ld d,0
-	jr c,.pospitchbend ;period < tempcommand
 	sla de
 	sla de
-	sbc hl,de
-	jr nc,$+5
-	ld hl,0
-	ld de,hl
+	ld hl,(iy+S3MCHANNEL.period)
 	sub hl,bc
-	ex de,hl
-	jr nc,.finalize ;period >= tempcommand
+	ret z
+	jr c,.periodup
+	sbc hl,de
+	jr c,.reached
+	jr nz,.notreached
+.reached
+	xor a
+	ld (iy+S3MCHANNEL.targetperiod),a
+	ld (iy+S3MCHANNEL.targetperiod+1),a
 	ld hl,bc
 	jr .finalize
-.pospitchbend
-	sla de
-	sla de
+.periodup
 	add hl,de
-	ld de,hl
-	sub hl,bc
-	ex de,hl
-	jr c,$+4 ;period < tempcommand
-	ld hl,bc
+	jr c,.reached
+.notreached
+	add hl,bc
 .finalize
 	ld (iy+S3MCHANNEL.period),hl
 	jp s3msetfrequency
 
 	macro s3m_vibrato is_fine
-	ld a,(iy+S3MCHANNEL.vibratotableposition)
-	rrca
-	rrca
-	and 0x1f
-	get_array_value e,modvibratotable
-	ld hl,0
+	ld (iy+S3MCHANNEL.pitchbent),a ;a = s3mhandlecommandTN table offset, nonzero
+;the phase advances before the table is read
 	ld a,(iy+S3MCHANNEL.vibratocommand)
-	and 15
-	call nz,mul8x8
-	xor a
-	add hl,hl : rla
-	if !is_fine
-	add hl,hl : rla
-	add hl,hl : rla
-	endif
-	ld e,h
-	ld d,a
-	ld hl,(iy+S3MCHANNEL.period)
-	bit 7,(iy+S3MCHANNEL.vibratotableposition)
-	jr z,.periodup
-	sub hl,de
-	jr .finalize
-.periodup
-	add hl,de
-.finalize
-	ld (iy+S3MCHANNEL.tempcommand),hl
-	call s3msetfrequency
-	ld a,(iy+S3MCHANNEL.vibratocommand)
+	ld c,a
 	rrca
 	rrca
 	and 0x3c
 	add a,(iy+S3MCHANNEL.vibratotableposition)
 	ld (iy+S3MCHANNEL.vibratotableposition),a
+	ld e,a
+	ld a,(iy+S3MCHANNEL.wavecontrol)
+	and 3
+	ld b,a
+	ld a,c
+	and 15
+	call s3mwaveform
+;period + value*depth/8 (fine: /32), a negative value rounded down
+	jr nc,.periodup
+	ld de,7+is_fine*24
+	add hl,de
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	if !is_fine
+	add hl,hl
+	add hl,hl
+	endif
+	ld e,h
+	ld d,0
+	ld hl,(iy+S3MCHANNEL.period)
+	sub hl,de
+	jr c,.minperiod
+	ld a,h
+	or a
+	jr nz,.finalize
+	ld a,l
+	cp S3MMINPERIOD
+	jr nc,.finalize
+.minperiod
+	ld hl,S3MMINPERIOD
+	jr .finalize
+.periodup
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	if !is_fine
+	add hl,hl
+	add hl,hl
+	endif
+	ld e,h
+	ld d,0
+	ld hl,(iy+S3MCHANNEL.period)
+	add hl,de
+	jr c,.maxperiod
+	ld a,h
+	cp S3MMAXPERIOD/256
+	jr c,.finalize
+	jr nz,.maxperiod
+	ld a,l
+	cp S3MMAXPERIOD%256+1
+	jr c,.finalize
+.maxperiod
+	ld hl,S3MMAXPERIOD
+.finalize
+	jp s3msetfrequency
 	endm
 
 s3mfvibrato
 ;iy = channel data
 	s3m_vibrato 1
-	ret
 
 s3mvibrato
 ;iy = channel data
 	s3m_vibrato 0
+
+s3mwaveform
+;e = phase, b = waveform (0 sine, 1 ramp, 2 square, 3 inverted sine), a = depth
+;out: hl = |table value|*depth, cf = 1 if the table value is negative
+	ld hl,0
+	or a
+	ret z
+	ld c,a
+	ld a,e
+	dec b
+	jr z,.ramp
+	dec b
+	jr z,.square
+	dec b
+	jr nz,.sine
+	xor 0x80 ;the inverted sine is the sine half a period later
+.sine	ld b,a
+	rrca
+	rrca
+	and 0x1f
+	get_array_value e,s3msinetable
+	ld a,b
+	jr .multiply
+;the ramp is the phase/2 as a signed number
+.ramp	ld b,a
+	or a
+	jp p,$+5
+	neg
+	rrca
+	ld e,a
+	ld a,b
+	jr .multiply
+.square	ld e,64
+;a = phase, e = magnitude, c = depth
+.multiply
+	ld b,a
+	ld hl,0
+	ld a,c
+	ld c,b
+	call mul8x8
+	rl c
 	ret
 
 s3msetvolume
 ;iy = channel data
 ;a = volume
-	get_array_value d,modvolumetable
-	sll d
-	ld a,(iy+S3MCHANNEL.index)
-	add a,0x50
-	ld e,a
-	jp opl4writewave
+;total level = modvolumetable[volume] + modvolumetable[global volume], at most 0x7f
+	get_array_value a,modvolumetable
+.globaltotallevel=$+1
+	add a,0
+	jp p,$+5
+	ld a,0x7f
+	sll a
+	ld (iy+S3MCHANNEL.voice.totallevel),a
+	ret
+
+s3msetglobalvolume
+;a = global volume
+	clamp_volume_in_a
+	get_array_value a,modvolumetable
+	ld (s3msetvolume.globaltotallevel),a
+	ret
+
+s3mupdatevolumes
+;out: every channel's total level at the global volume Vxx set on the last tick
+	ld a,0x21 ;ld hl,nn
+	ld (s3mplay.updatevolumes),a
+	ld iy,s3mplayer.channels
+	ld a,(s3minfo.chnum)
+	ld b,a
+.loop	ld a,(iy+S3MCHANNEL.volume)
+	call s3msetvolume
+	ld de,S3MCHANNEL
+	add iy,de
+	djnz .loop
+	ret
 
 s3msetsamplenumber
 ;iy = channel data
 ;a = sample number
 	add a,0x7f
-	ld d,a
-	ld a,(iy+S3MCHANNEL.index)
-	add a,0x08
-	ld e,a
-	call opl4writewave
-;wait for the header to load
-	in a,(MOON_STAT)
-	and 3
-	jr nz,$-4
+	ld (iy+S3MCHANNEL.voice.wave),a
 	ret
-
-s3mflushpankeyon
-;iy = channel data
-	ld d,(iy+S3MCHANNEL.pankeyon)
-	ld a,(iy+S3MCHANNEL.index)
-	add a,0x68
-	ld e,a
-	jp opl4writewave
 
 s3mvolumeslideT0
 ;ix = step data
@@ -1547,6 +1852,8 @@ s3mvolumeslideT0
 	ld a,(iy+S3MCHANNEL.volumeslide)
 	cp 0xf0
 	jr c,.checkslideup
+	cp 0xff ;DFF slides up
+	jr z,.checkslideup
 	and 15
 	ld b,a
 	ld a,(iy+S3MCHANNEL.volume)
@@ -1595,49 +1902,141 @@ s3mvolumeslideTN
 s3msetpanning
 ;iy = channel data
 ;a = panning
-	get_array_value l,modpantable
-	ld a,(iy+S3MCHANNEL.pankeyon)
-	and 0x80
-	or l
-	ld (iy+S3MCHANNEL.pankeyon),a
+	get_array_value a,modpantable
+	ld (iy+S3MCHANNEL.voice.pan),a
 	ret
 
 s3mtremolo
 ;iy = channel data
-	ld a,(iy+S3MCHANNEL.tremolotableposition)
-	rrca
-	rrca
-	and 0x1f
-	get_array_value e,modvibratotable
-	ld hl,0
+;the phase advances before the table is read
 	ld a,(iy+S3MCHANNEL.tremolocommand)
-	and 15
-	call nz,mul8x8
-	ld a,h
-	sla l
-	rla
-	sla l
-	rla
-	bit 7,(iy+S3MCHANNEL.tremolotableposition)
-	jr z,.volumeup
-	ld b,a
-	ld a,(iy+S3MCHANNEL.volume)
-	sub b
-	jr nc,.finalize
-	xor a
-	jr .finalize
-.volumeup
-	add a,(iy+S3MCHANNEL.volume)
-	clamp_volume_in_a
-.finalize
-	call s3msetvolume
-	ld a,(iy+S3MCHANNEL.tremolocommand)
+	ld c,a
 	rrca
 	rrca
 	and 0x3c
 	add a,(iy+S3MCHANNEL.tremolotableposition)
 	ld (iy+S3MCHANNEL.tremolotableposition),a
+	ld e,a
+	ld a,(iy+S3MCHANNEL.wavecontrol)
+	rrca
+	rrca
+	rrca
+	rrca
+	and 3
+	jr nz,$+4
+	ld a,3 ;the reference's tremolo sine is the inverted one
+	ld b,a
+	ld a,c
+	and 15
+	call s3mwaveform
+;volume + value*depth/16, a negative value rounded down
+	jr nc,.volumeup
+	ld de,15
+	add hl,de
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	ld b,h
+	ld a,(iy+S3MCHANNEL.volume)
+	sub b
+	jp nc,s3msetvolume
+	xor a
+	jp s3msetvolume
+.volumeup
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	ld a,h
+	add a,(iy+S3MCHANNEL.volume)
+	clamp_volume_in_a
+	jp s3msetvolume
+
+s3msinetable
+;the reference's sine at phases 0, 4, ... 124 (the second half is the same, negative)
+	db  0, 6,12,19,24,30,36,41,45,49,53,56,59,61,63,64
+	db 64,64,63,61,59,56,53,49,45,41,36,30,24,19,12, 6
+
+s3mtremor
+;iy = channel data
+;x+1 ticks at the volume, then y+1 ticks silent
+	ld a,(iy+S3MCHANNEL.tremorcount)
+	ld b,a
+	and 0x7f
+	ld a,b
+	jr nz,.count
+	ld a,(iy+S3MCHANNEL.tremorcommand)
+	bit 7,b
+	jr nz,.turnoff
+	rrca
+	rrca
+	rrca
+	rrca
+	and 15
+	or 0x80
+	jr .setcount
+.turnoff
+	and 15
+	jr .setcount
+.count	dec a
+.setcount
+	ld (iy+S3MCHANNEL.tremorcount),a
+	rla
+	ld a,(iy+S3MCHANNEL.volume)
+	jr c,$+3
+	xor a
+	jp s3msetvolume
+
+s3mretrig
+;ix = step data
+;iy = channel data
+;the note restarts every y ticks, its volume changes by x
+	ld a,(iy+S3MCHANNEL.retrigcommand)
+	and 15
+	cp (iy+S3MCHANNEL.retrigcount)
+	jr z,.retrig
+	jr c,.retrig
+	inc (iy+S3MCHANNEL.retrigcount)
 	ret
+.retrig
+	ld a,(iy+S3MCHANNEL.note)
+	call s3mnewnote.validnote
+	inc (iy+S3MCHANNEL.retrigcount)
+	ld a,(iy+S3MCHANNEL.retrigcommand)
+	rrca
+	rrca
+	rrca
+	rrca
+	and 15
+	get_array_value a,s3mretrigvolumetable
+	cp S3MRETRIGMULTIPLY
+	jr c,.add
+	cp 0x80
+	jr nc,.add
+;volume*factor/16
+	and 0x3f
+	ld e,(iy+S3MCHANNEL.volume)
+	ld hl,0
+	call mul8x8
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	ld a,h
+	jr .setvolume
+.add	add a,(iy+S3MCHANNEL.volume)
+	jp p,.setvolume
+	xor a
+.setvolume
+	clamp_volume_in_a
+	ld (iy+S3MCHANNEL.volume),a
+	jp s3msetvolume
+
+s3mretrigvolumetable
+;signed volume change, or S3MRETRIGMULTIPLY+factor in 16ths
+	db 0,-1,-2,-4,-8,-16,S3MRETRIGMULTIPLY+11,S3MRETRIGMULTIPLY+8
+	db 0,1,2,4,8,16,S3MRETRIGMULTIPLY+24,S3MRETRIGMULTIPLY+32
 
 s3mfinetunefactors
 	db 0x87,0x96,0x01 ;7895
@@ -1659,11 +2058,11 @@ s3mfinetunefactors
 
 st3periods
 	;    C     C#    D     D#    E     F     F#    G     G#    A     A#    B
-	dw 27392,25856,24384,23040,21696,20480,19328,18240,17216,16256,15360,14496 ;0
-	dw 13696,12928,12192,11520,10848,10240, 9664, 9120, 8608, 8128, 7680, 7248 ;1
-	dw  6848, 6464, 6096, 5760, 5424, 5120, 4832, 4560, 4304, 4064, 3840, 3624 ;2
-	dw  3424, 3232, 3048, 2880, 2712, 2560, 2416, 2280, 2152, 2032, 1920, 1812 ;3
-	dw  1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016,  960,  906 ;4
+	dw 27392,25856,24384,23040,21696,20480,19328,18240,17216,16256,15360,14512 ;0
+	dw 13696,12928,12192,11520,10848,10240, 9664, 9120, 8608, 8128, 7680, 7256 ;1
+	dw  6848, 6464, 6096, 5760, 5424, 5120, 4832, 4560, 4304, 4064, 3840, 3628 ;2
+	dw  3424, 3232, 3048, 2880, 2712, 2560, 2416, 2280, 2152, 2032, 1920, 1814 ;3
+	dw  1712, 1616, 1524, 1440, 1356, 1280, 1208, 1140, 1076, 1016,  960,  907 ;4
 	dw   856,  808,  762,  720,  678,  640,  604,  570,  538,  508,  480,  453 ;5
 	dw   428,  404,  381,  360,  339,  320,  302,  285,  269,  254,  240,  226 ;6
 	dw   214,  202,  190,  180,  170,  160,  151,  143,  135,  127,  120,  113 ;7
