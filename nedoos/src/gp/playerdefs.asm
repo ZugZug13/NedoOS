@@ -44,7 +44,7 @@ mididevice dw 0
 moddevice dw 0
 slowtfm dw 0
 slowmidiuart dw 0
-framelength dw 0 ;in 42 t-states units
+cpuspeed dw 0 ;effective CPU speed in 3.5/8 MHz units, also the automatic MIDI UART delay (startup's detectcpuspeed)
 moonsoundstatus ds 1 ; 0 - no device, 1 - BomgeMoon or MoonSound with old firmware (wave ports not working), 2 - MoonSound OK
 tfmstatus ds 1 ; 0 - no device, 1 - TFM, 2 - slow TFM
 opmstatus ds 1 ; 0 - no device, 1 - single YM2151, 2 - dual YM2151
@@ -52,6 +52,8 @@ opnastatus ds 1 ; 0 - no device, 1 - found YM2608
 gsstatus ds 1 ; 0 - not detected yet, 1 - no device, 2 - GeneralSound/NeoGS found
 vsversion ds 1 ; NeoGS VS10xx chip version, valid if gsstatus is 2
 sharedpages ds 3
+midinitport dw 0 ;gp.com code that selects the MIDI UART chip, call it before sending
+midsendbyte dw 0 ;gp.com code that sends d to the MIDI UART, cycle-counted, kept out of contended memory
 	ends
 
 DEVICE_AY_BIT         = 0
@@ -76,8 +78,8 @@ DEVICE_OPM_MASK        = 1<<DEVICE_OPM_BIT
 DEVICE_DUAL_OPM_MASK   = 1<<DEVICE_DUAL_OPM_BIT
 DEVICE_OPNA_MASK       = 1<<DEVICE_OPNA_BIT
 
-MIN_FRAME_LENGTH_FPGA  = 18000000/49/42
-MIN_FRAME_LENGTH_ZXEVO = 10000000/49/42
+MIN_CPU_SPEED_FPGA  = 18000*8/3500 ;18 MHz in GPSETTINGS.cpuspeed units
+MIN_CPU_SPEED_ZXEVO = 10000*8/3500 ;10 MHz
 
 COLOR_DEFAULT = 0x07
 COLOR_PANEL = 0x4f

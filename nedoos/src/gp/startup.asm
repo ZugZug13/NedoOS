@@ -4,6 +4,7 @@
 	include "common/opn.asm"
 	include "common/opm.asm"
 	include "common/opna.asm"
+	include "common/muldiv.asm"
 
 startup
 ;copy the loader while its image in gp.com is intact, temp variables overwrite it later
@@ -38,6 +39,7 @@ startup
 	call runsetup
 	call copysettings
 	call detectcpuspeed
+	call setupmidiuart
 	call detectmoonsound
 	call detecttfm
 	call detectopm
@@ -516,7 +518,7 @@ settingsvars
 	SETTINGSVARDEF 0x1F,gpsettings.usevgm,0
 	SETTINGSVARDEF 0x26,gpsettings.usemoonmod,0
 	SETTINGSVARDEF 0x7F,gpsettings.moonmoddefaultpanning,4
-	SETTINGSVARDEF 0x7A,gpsettings.midiuartdelayoverride,3
+	SETTINGSVARDEF 0x7A,gpsettings.midiuartdelayoverride,0
 	SETTINGSVARDEF 0x61,bomgemoonsettings,0
 	SETTINGSVARDEF 0x20,gpsettings.usemoonmid,0
 	SETTINGSVARDEF 0x75,gpsettings.usemoonxm,0
@@ -524,7 +526,7 @@ settingsvars
 	SETTINGSVARDEF 0x7E,gpsettings.moddevice,1
 	SETTINGSVARDEF 0x32,inifileversionsettings,0
 	SETTINGSVARDEF 0x78,gpsettings.slowtfm,0
-	SETTINGSVARDEF 0x3C,gpsettings.slowmidiuart,1
+	SETTINGSVARDEF 0x3C,gpsettings.slowmidiuart,0
 settingsvarcount=($-settingsvars)/SETTINGSVAR
 
 copysettings
@@ -579,47 +581,150 @@ findnextchar
 	jr findnextchar
 
 detectcpuspeed
+;cpuspeed = round(8*waits/waits35): how much faster than at 3.5 MHz midsendbyte's bit wait runs, in eighths
+;a bit is SPINCOUNT_3_5MHZ = 8 counts at 3.5 MHz, so this is also the automatic MIDI UART delay
+;both runs last the same number of frames, so the raster doesn't matter
+;the wait loop itself is timed: at 14 MHz ZX Evolution's DRAM waits slow loops down by different amounts (see midiuart.asm)
+;cpuspeed = (16*waits+waits35)/(2*waits35)
 	ld hl,detectingcpustr
 	call print_hl
+	call measurewaitloop
+	push hl
+	call turnturbooff
+	call measurewaitloop
+	push hl
+	call turnturboon
+	pop bc ;waits35
+	pop hl
+	ld de,0
+	add hl,hl : rl e
+	add hl,hl : rl e
+	add hl,hl : rl e
+	add hl,hl : rl e
+	add hl,bc
+	jr nc,$+3
+	inc e
+	push bc
+	exx
+	pop hl
+	add hl,hl
+	ld de,0
+	exx
+	call uintdiv32
+	ld (gpsettings.cpuspeed),hl
+	ld a,l
+	cp MIN_CPU_SPEED_FPGA
+	ld hl,cpufpgastr
+	jp nc,print_hl
+	cp MIN_CPU_SPEED_ZXEVO
+	ld hl,cpuevostr
+	jp nc,print_hl
+	ld hl,cpuatmstr
+	jp print_hl
+
+measurewaitloop
+;out: hl = how many times midsendbyte's bit wait runs in 16 frames with waitspincount 0
+;waitspincount is still 0 here, setupmidiuart runs after detectcpuspeed
 	call swapinterrupthandler ;avoid OS while benchmarking
 	halt
-	ld hl,0
-	ld e,0
 	xor a
-	ld (.spincount),a
-	ld a,33
+	ld (framecounter),a
+	ld hl,0
 	halt
-;--> 42 t-states loop start
-.loop	inc e
-	jp nz,$+4
-	inc hl
-	nop
-.spincount=$+1
-	ld bc,0
-	cp c
-	jp nc,.loop
-;<-- loop end
-	push de
+	align 2,0 ;nop fill, runs once
+.block	inc hl
+.bitwait
+	wait_32us 48
+	ld a,(framecounter)
+	cp 17
+	jr c,.block
 	push hl
 	call swapinterrupthandler ;restore OS handler
 	pop hl
-	pop de
-;hl = hle / 32
-	sla e : adc hl,hl
-	sla e : adc hl,hl
-	sla e : adc hl,hl
-	ld (gpsettings.framelength),hl
-	ex de,hl
-	ld hl,-MIN_FRAME_LENGTH_FPGA
-	add hl,de
-	ld hl,cpufpgastr
-	jp c,print_hl
-	ld hl,-MIN_FRAME_LENGTH_ZXEVO
-	add hl,de
-	ld hl,cpuevostr
-	jp c,print_hl
-	ld hl,cpuatmstr
-	jp print_hl
+	ret
+
+	assert ((measurewaitloop.bitwait ^ midsendbyte.bitwait) & 1) == 0 ;keep address parity in sync
+
+framecounter
+	db 0
+
+setupmidiuart
+;sets the MIDI UART code in midiuart.asm to the chosen device and delay, pt3 calls it through GPSETTINGS
+;the settings are read from the ini buffer, copysettings keeps no copy of the delay and slow UART values
+	ld hl,midinitport
+	ld (gpsettings.midinitport),hl
+	ld hl,midsendbyte
+	ld (gpsettings.midsendbyte),hl
+	ld hl,(gpsettings.mididevice)
+	ld a,h
+	or l
+	jr z,.setdelay
+	ld a,(hl)
+	cp '0'
+	jr z,.setdelay
+	cp '4'
+	jr z,.setdelay
+	cp '3'
+	jr z,.changeay
+	cp '5'
+	ret nz ;pt3 plays no .mid with the other devices
+	ld hl,OPNA1_REG
+	ld (midsendbyte.regaddr),hl
+	ld hl,OPNA1_DAT
+	ld (midsendbyte.dataddr),hl
+	jr .setdelay
+.changeay
+	ld a,%11111111
+	ld (midinitport.ymselector),a
+.setdelay
+	call setuartdelay
+	call checkmiditurbosettings
+	ld a,(waitspincount)
+	or a
+	ret nz
+	ld a,(gpsettings.cpuspeed) ;the automatic delay, detectcpuspeed timed the same wait
+	ld (waitspincount),a
+	ret
+
+setuartdelay
+	ld de,(gpsettings.midiuartdelayoverride)
+	ld a,d
+	or e
+	ret z
+	ld bc,3*256
+.loop	ld a,(de)
+	sub '0'
+	jr c,.done
+	cp 10
+	jr nc,.done
+	ld h,a
+	ld a,c
+	add a,a
+	ld c,a
+	add a,a
+	add a,a
+	add a,c
+	add a,h
+	ld c,a
+	inc de
+	djnz .loop
+.done	ld a,c
+	ld (waitspincount),a
+	ret
+
+checkmiditurbosettings
+	ld hl,(gpsettings.slowmidiuart)
+	ld a,h
+	or l
+	ret z
+	ld a,(hl)
+	cp '0'
+	ret z
+	ld a,0xcd ;call opcode
+	ld (midinitport.callturnturbooff),a
+	ld a,SPINCOUNT_3_5MHZ
+	ld (waitspincount),a
+	ret
 
 swapinterrupthandler
 	di
@@ -640,9 +745,9 @@ swapinterrupthandler
 
 lightweightinterrupthandler
 	push af
-	ld a,(detectcpuspeed.spincount)
+	ld a,(framecounter)
 	inc a
-	ld (detectcpuspeed.spincount),a
+	ld (framecounter),a
 	pop af
 	ei
 	ret

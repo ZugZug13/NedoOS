@@ -106,89 +106,27 @@ playerinit
 	ret
 
 initmidi
+;ix = GPSETTINGS
+;startup has set up the UART code in gp.com, so only take its entry points and decide on .mid
+	ld hl,(ix+GPSETTINGS.midinitport)
+	ld (midinitport.systemcode),hl
+	ld hl,(ix+GPSETTINGS.midsendbyte)
+	ld (midsendbyte.systemcode),hl
 	ld de,(ix+GPSETTINGS.mididevice)
 	ld a,d
 	or e
-	jr z,.defaultdevice
+	ret z
 	ld a,(de)
 	cp '0'
-	jr z,.defaultdevice
+	ret z
 	cp '4'
-	jr z,.defaultdevice
+	ret z
 	cp '3'
-	jr z,.changeay
+	ret z
 	cp '5'
-	jr z,.enableopna
+	ret z
 	ld hl,isfilesupported.checkts
 	ld (ISFILESUPPORTEDPROCADDR),hl
-	ret
-.enableopna
-	ld hl,OPNA1_REG
-	ld (ymregaddr),hl
-	ld hl,OPNA1_DAT
-	ld (ymdataddr),hl
-	jr .defaultdevice
-.changeay
-	ld a,%11111111
-	ld (ymselector),a
-.defaultdevice
-	call setuartdelay
-	call checkmiditurbosettings
-	ld a,(waitspincount)
-	or a
-	ret nz
-	jp setautouartdelay
-
-setuartdelay
-;ix = GPSETTINGS
-	ld de,(ix+GPSETTINGS.midiuartdelayoverride)
-	ld a,d
-	or e
-	ret z
-	ld bc,3*256
-.loop	ld a,(de)
-	sub '0'
-	jr c,.done
-	cp 10
-	jr nc,.done
-	ld h,a
-	ld a,c
-	add a,a
-	ld c,a
-	add a,a
-	add a,a
-	add a,c
-	add a,h
-	ld c,a
-	inc de
-	djnz .loop
-.done	ld a,c
-	ld (waitspincount),a
-	ret
-
-setautouartdelay
-;ix = GPSETTINGS
-	ld de,(ix+GPSETTINGS.framelength)
-	ld bc,CC2
-	call uintmul16
-	xor a
-	rl h
-	adc a,e
-	ld (waitspincount),a
-	ret
-
-checkmiditurbosettings
-	ld de,(ix+GPSETTINGS.slowmidiuart)
-	ld a,d
-	or e
-	ret z
-	ld a,(de)
-	cp '0'
-	ret z
-	ld a,0xcd ;call opcode
-	ld (midinitport.callturnturbooff),a
-	ld a,8
-	ld (waitspincount),a
 	ret
 
 playerdeinit
@@ -342,50 +280,16 @@ getconfig
 	include "ptsplay/ptsplay.asm"
 	include "common/memorystream.asm"
 	include "common/muldiv.asm"
-	include "common/opna.asm"
 	include "common/turbo.asm"
 	include "progress.asm"
 
-BAUD_RATE = 31250
-WAIT_LOOP_TSTATES = 14
-BENCHMARK_LOOP_TSTATES = 42
 DEFAULT_QNOTE_DURATION_MCS = 500000
 
 VSYNC_MCS = 1000000/VSYNC_FREQ
-CC1 = WAIT_LOOP_TSTATES*BAUD_RATE
-CC2 = (VSYNC_FREQ*BENCHMARK_LOOP_TSTATES*65536+CC1/2)/CC1
-
-	macro wait_32us reducebytstates
-	ld a,(waitspincount)
-	add a,-(20+reducebytstates+7)/14
-.loop	dec a
-	jp z,.done
-	dec a
-	jp z,.done
-	dec a
-	jp z,.done
-	dec a
-	jp nz,.loop
-.done   ;that's all, folks
-	endm
-
-ymselector equ midinitport.ymselector
-ymregaddr equ midsendbyte.regaddr
-ymdataddr equ midsendbyte.dataddr
 
 midinitport
-.callturnturbooff
-	ld hl,turnturbooff
-	ld bc,(ymregaddr)
-.ymselector=$+1
-	ld a,%11111110
-	out (c),a
-	ld a,7
-	out (c),a
-	ld bc,(ymdataddr)
-	ld a,0xfc
-	out (c),a
-	ret
+.systemcode=$+1
+	jp 0 ;the copy in gp.com (midiuart.asm), set up by startup
 
 midsend3
 ;dhl = data
@@ -397,33 +301,8 @@ midsend2
 	ld d,l
 midsendbyte
 ;d = data
-	di
-.regaddr=$+1
-	ld bc,0xfffd
-	ld a,14
-	out (c),a
-.dataddr=$+1
-	ld bc,0xbffd
-	ld a,%11111010
-	out (c),a
-	wait_32us 42
-	scf
-	rr d
-.loop	sbc a,a
-	and %00000100
-	add a,%11111010
-	out (c),a
-	wait_32us 48
-	srl d
-	jp nz,.loop
-	nop
-	nop
-	nop
-	ld a,%11111110
-	out (c),a
-	wait_32us 0
-	ei
-	ret
+.systemcode=$+1
+	jp 0 ;the cycle-counted copy in gp.com (midiuart.asm), its bit timing breaks in contended memory
 
 loadingerrorstr
 	db "Unable to load the file!",0
@@ -847,7 +726,6 @@ end
 
 titlestr ds TITLELENGTH+1
 isplayingmidfile ds 1
-waitspincount ds 1
 midplayer MIDPLAYER
 
 	assert $ <= PLAYEREND ;ensure everything is within the player page
