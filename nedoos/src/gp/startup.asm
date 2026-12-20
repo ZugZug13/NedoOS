@@ -6,12 +6,19 @@
 	include "common/opna.asm"
 
 startup
+;copy the loader while its image in gp.com is intact, temp variables overwrite it later
+;0xc000 holds the shared page here, both at OS start and after onhotkeyO before a restart
+	ld hl,loadercode
+	ld de,STARTUP_LOADER_ADDR
+	ld bc,loadercodesize
+	ldir
 	OS_GETMAINPAGES ;out: d,e,h,l=pages in 0000,4000,8000,c000, c=flags, b=id
 	ld (gpsettings.sharedpages),hl
 	ld a,e
 	ld (gpsettings.sharedpages+2),a
 	ld d,b
 	call quitifanotherinstanceisrunning
+	call setsharedpages ;quitifanotherinstanceisrunning leaves another app's page at 0xc000, where the loader runs
 	call turnturboon
 	ld e,7
 	OS_CLS
@@ -34,7 +41,8 @@ startup
 	call detectmoonsound
 	call detecttfm
 	call detectopm
-	jp detectopna
+	call detectopna
+	jp loadplayers
 
 runsetup
 	ld a,(runplayersetup)

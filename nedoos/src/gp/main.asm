@@ -15,13 +15,24 @@ BROWSER_FILE_COUNT = 148
 PLAYLIST_FILE_COUNT = 40
 FILE_LINE_COUNT = 22
 FILES_WINDOW_X = 0
-FILE_ATTRIB_UNKNOWN_MUSIC = 0x8f
 FILE_ATTRIB_PLAYER_ID_MASK = 0x0f
+FILE_ATTRIB_INVALID_PLAYER_ID = FILE_ATTRIB_PLAYER_ID_MASK ;no player handles the file
+FILE_ATTRIB_UNKNOWN_MUSIC = 0x80|FILE_ATTRIB_INVALID_PLAYER_ID
 FILE_ATTRIB_PARENT_DIR = 0
 FILE_ATTRIB_DRIVE = 1
 FILE_ATTRIB_FOLDER = 2
 PLAYLIST_VERSION = 1
 STARTUP_CODE_ADDR = 0x8000
+STARTUP_LOADER_ADDR = 0xfc00 ;the startup loader runs in the shared page at 0xc000, players spill into it when read to 0x4000
+	assert STARTUP_CODE_ADDR+startupcodesize <= STARTUP_LOADER_ADDR ;startup copies the loader while running at 0x8000
+	assert PLAYERSTART+modplrsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+mwmplrsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+mp3plrsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+moonmidsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+pt3plrsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+vgmplrsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+moonxmsize <= STARTUP_LOADER_ADDR
+	assert STARTUP_LOADER_ADDR+loadercodesize <= 0x10000
 STACK_ADDR = 0x4000
 
 	org PROGSTART
@@ -119,9 +130,7 @@ startplayer
 	ld de,STARTUP_CODE_ADDR
 	ld bc,startupcodesize
 	ldir
-	call startup
-;load players from low memory
-	call loadplayers
+	call startup ;ends by loading the players
 	jp nz,printerrorandexit
 ;	YIELDGETKEYLOOP
 ;init panels	
@@ -593,28 +602,18 @@ startplaying
 	ld (.filext1),bc
 	call isfileplaylist
 	jp z,.loadplaylist
-;try the player stored in the file attribute first
+;the file attribute holds the player id from the extension map of this session
 .fileattrib=$+1
 	ld a,0
 	and FILE_ATTRIB_PLAYER_ID_MASK
-	call isplayeravailable
-	jr nz,.findplayer
-	call setactiveplayer
-	jp nz,.playerloaderror
-	ld bc,(.filext1)
-	ld de,(.filext2)
-	call isfilesupported
-	jr z,.playerready
-.findplayer
-	call loadallplayers
-	ld bc,(.filext1)
-	ld de,(.filext2)
-	call findsupportedplayer
+	cp FILE_ATTRIB_INVALID_PLAYER_ID
 	ld hl,0
-	jp nz,drawerrorwindowhl
+	jp z,drawerrorwindowhl ;no player handles this file
 	call setactiveplayer
 	jp nz,.playerloaderror
-.playerready
+	ld bc,(.filext1)
+	ld de,(.filext2)
+	call isfilesupported ;prepares the player for this file type
 	ld hl,0
 	ld (devicemask),hl
 	ld (ERRORSTRINGADDR),hl
@@ -809,7 +808,6 @@ loadplaylist
 	sub hl,de
 	jr nz,initemptyplaylist
 ;player ids depend on hardware and settings of the current session
-	call loadallplayers
 	ld ix,playlistpanel
 	ld de,FILE_DISPLAY_INFO_OFFSET-FILE_ATTRIB_OFFSET
 	jp setplayerids
@@ -1591,24 +1589,12 @@ pressanykeystr
 	db "\r\nPress any key to continue...\r\n",0
 mainfilename
 	db "gp.com",0
-playersfilename
-	db "gp/gp.plr",0
 defaultplaylistfilename
 	db "gp/"
 playlistfilename
 	db "playlist.gpl",0
-invalidplayerfilestr
-	db "Corrupted gp/gp.plr file!",0
-noplayersloadedstr
-	db "Unable to load any players!",0
-playersloaderrorstr
-	db "Failed to load gp/gp.plr from OS folder!",0
 playerloaderrorstr
 	db "Unable to load the player!",0
-initializing1str
-	db "Initializing ",0
-initializing2str
-	db "...",0
 chdirfailedstr
 	db "Unable to change directory!",0
 playliststr
@@ -1713,23 +1699,6 @@ getplayerpageaddr
 	ld h,a
 	ret
 
-isplayeravailable
-;a = player id
-;out: zf=1 and a = player id if the player is available, zf=0 otherwise
-	cp NUM_PLAYERS
-	jr nc,.unavailable
-	ld c,a
-	ld hl,availableplayermask
-	call getplayerbit
-	and (hl)
-	ld a,c
-	jr z,.unavailable
-	cp a ;set zf=1
-	ret
-.unavailable
-	or 255 ;set zf=0
-	ret
-
 closeplayersfile
 	ld a,(plrfilehandle)
 	ld b,a
@@ -1810,30 +1779,16 @@ loadplayerfromfile
 	or 255 ;set zf=0
 	ret
 
-playerinit_print
-;a = player page
-;out: zf=1 if init is successful
-	ld (.playerpage),a
-	ld hl,initializing1str
-	call print_hl
-	ld hl,(PLAYERNAMESTRADDR)
-	call print_hl
-	ld hl,initializing2str
-	call print_hl
-.playerpage=$+1
-	ld a,0
-	ld ix,gpsettings
-	call playerinit
-	push af
-	call print_hl
-	pop af
-	ret
-
 playerinit_noprint
 ;a = player page
-;out: zf=1 if init is successful
+;out: zf=1 if init is successful, hl = init message
 	ld ix,gpsettings
-	jp playerinit
+	call playerinit
+;the moonmod, moonmid and moonxm inits leave their own page at 0xc000
+	push af
+	call setsharedpages
+	pop af
+	ret
 
 unloadplayerbyid
 ;a = player id
@@ -1895,116 +1850,6 @@ setactiveplayer
 	xor a
 	ret
 
-loadallplayers
-;loads all available players, used for directory scan
-	ld a,255
-	ld (activeplayerid),a
-	ld hl,(availableplayermask)
-	ld de,(loadedplayermask)
-	or a
-	sbc hl,de
-	ret z
-	xor a
-.loadloop
-	ld (.playerid),a
-	ld hl,loadedplayermask
-	call getplayerbit
-	and (hl)
-	jr nz,.nextplayer
-	ld a,(.playerid)
-	ld hl,availableplayermask
-	call getplayerbit
-	and (hl)
-	jr z,.nextplayer
-	ld a,(.playerid)
-	call loadplayerfromfile
-.nextplayer
-.playerid=$+1
-	ld a,0
-	inc a
-	cp NUM_PLAYERS
-	jr c,.loadloop
-	ret
-
-loadplayers
-;output: zf=1 if success, zf=0 and hl=error message if failed
-	ld hl,0
-	ld (loadedplayermask),hl
-	ld (availableplayermask),hl
-	ld a,255
-	ld (activeplayerid),a
-	ld de,playersfilename
-	call openstream_file
-	or a
-	ld hl,playersloaderrorstr
-	ret nz
-	ld a,(filehandle)
-	ld (plrfilehandle),a
-	ld hl,0
-	ld (plrfilepos),hl
-	xor a
-	ld (plrfilepos+2),a
-;check if the file matches this build
-	ld a,(filehandle)
-	ld b,a
-	OS_GETFILESIZE
-	ld bc,plrfilesize%65536
-	sub hl,bc
-	ld hl,invalidplayerfilestr
-	jr nz,.fail
-	ld hl,plrfilesize/65536
-	sbc hl,de
-	ld hl,invalidplayerfilestr
-	jr nz,.fail
-;load enabled players from file
-	xor a
-.loadloop
-	ld (.playerid),a
-	call getplayerinfo
-	ld hl,(ix+PLAYERINFO.settings)
-	ld a,(hl)
-	inc hl
-	ld h,(hl)
-	ld l,a
-;default for Use<Player> variable is 1
-	ld a,h
-	or l
-	jr z,.loadplayer
-	ld a,(hl)
-	cp '0'
-	jr z,.nextplayer
-.loadplayer
-	ld a,(.playerid)
-	call loadplayerfromfile
-	jr nz,.nextplayer
-	ld a,(.playerid)
-	ld hl,availableplayermask
-	call getplayerbit
-	or (hl)
-	ld (hl),a
-.nextplayer
-.playerid=$+1
-	ld a,0
-	inc a
-	cp NUM_PLAYERS
-	jr c,.loadloop
-;players are loaded silently from now on
-	ld hl,playerinit_noprint
-	ld (loadplayerfromfile.playerinitproc),hl
-	ld hl,(availableplayermask)
-	ld a,h
-	or l
-	ld hl,noplayersloadedstr
-	jr z,.fail
-	xor a
-	ret
-.fail
-	push hl
-	call closeplayersfile
-	pop hl
-	or 255 ;set zf=0
-	ret
-
 gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook
 bomgemoonsettings dw 0
 runplayersetup db 0
@@ -2018,7 +1863,25 @@ playerinfotable
 	dw (plrpart1size+vgmstart)%65536 : db (plrpart1size+vgmstart)/65536 : dw vgmplrsize : dw gpsettings.usevgm
 	dw (plrpart1size+plrpart2size+moonxmstart)%65536 : db (plrpart1size+plrpart2size+moonxmstart)/65536 : dw moonxmsize : dw gpsettings.usemoonxm
 	assert $-playerinfotable == NUM_PLAYERS*PLAYERINFO
-	assert NUM_PLAYERS < FILE_ATTRIB_PLAYER_ID_MASK ;id 15 means unknown player
+	assert NUM_PLAYERS < FILE_ATTRIB_INVALID_PLAYER_ID ;id 15 means unknown player
+
+extensionmap
+;3-byte lowercase file extensions with the id of the player that handles them, 0-terminated
+;the startup loader gives each one to the first player in id order whose isfilesupported accepts it
+	db "mod",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "s3m",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "mwm",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "mp3",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "ogg",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "aac",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "mid",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "pt3",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "pt2",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "ts",0,FILE_ATTRIB_INVALID_PLAYER_ID
+	db "vgm",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "vgz",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "xm",0,FILE_ATTRIB_INVALID_PLAYER_ID
+	db 0
 
 getfileextension
 ;hl = file name
@@ -2052,34 +1915,39 @@ isfileplaylist
 	cp 'l'
 	ret
 
-findsupportedplayer
+findplayerforextension
 ;cde = file extension
-;out: zf=1 and a = player id if found, zf=0 otherwise
-	xor a
-.findplayerloop
-	ld (.playerid),a
-	ld hl,loadedplayermask
-	call getplayerbit
-	and (hl)
-	jr z,.nextplayer
-	ld a,(.playerid)
-	call getplayerpageaddr
+;out: zf=1 and a = player id if a player handles the extension, zf=0 otherwise
+	ld hl,extensionmap
+.loop
 	ld a,(hl)
-	push bc
-	SETPG4000
-	pop bc
-	call isfilesupported
-	jr z,.foundplayer
-.nextplayer
-.playerid=$+1
-	ld a,0
-	inc a
-	cp NUM_PLAYERS
-	jr c,.findplayerloop
-	or 255 ;set zf=0
+	or a
+	jr z,.notfound
+	inc hl
+	cp c
+	jr nz,.skip2
+	ld a,(hl)
+	inc hl
+	cp d
+	jr nz,.skip1
+	ld a,(hl)
+	inc hl
+	cp e
+	jr nz,.skip0
+	ld a,(hl)
+	cp FILE_ATTRIB_INVALID_PLAYER_ID
+	jr z,.notfound ;no player handles it in this session
+	cp a ;set zf=1
 	ret
-.foundplayer
-	ld a,(.playerid)
+.skip2
+	inc hl
+.skip1
+	inc hl
+.skip0
+	inc hl
+	jr .loop
+.notfound
+	or 255 ;set zf=0
 	ret
 
 setsharedpages
@@ -2090,8 +1958,6 @@ setsharedpages
 	ret
 
 createfileslist
-;players are needed to filter files, load them before the directory is opened
-	call loadallplayers
 	ld de,emptystr
 	OS_OPENDIR
 	call setsharedpages
@@ -2123,7 +1989,7 @@ createfileslist
 	xor '.'
 	or h
 	jr z,.skiptonextfile
-;skip findsupportedplayer for folders
+;skip the extension lookup for folders
 	ld a,(filinfo+FILINFO_FATTRIB)
 	and FATTRIB_DIR
 	jr nz,.foundfileordir
@@ -2131,7 +1997,7 @@ createfileslist
 	call getfileextension
 	call isfileplaylist
 	jr z,.foundfileordir
-	call findsupportedplayer
+	call findplayerforextension
 	jr nz,.skiptonextfile
 ;we've got either a playable file or a folder
 .foundfileordir
@@ -2280,9 +2146,9 @@ setplayerids
 	call getfileextension
 	call isfileplaylist
 	jr z,.nextfile
-	call findsupportedplayer
+	call findplayerforextension
 	jr z,$+4
-	ld a,FILE_ATTRIB_PLAYER_ID_MASK
+	ld a,FILE_ATTRIB_INVALID_PLAYER_ID
 	or 128
 .attribaddr=$+1
 	ld (0),a
@@ -2362,6 +2228,11 @@ startupcode
 	include "startup.asm"
 	ent
 startupcodesize=$-startupcode
+loadercode
+	disp STARTUP_LOADER_ADDR
+	include "startuploader.asm"
+	ent
+loadercodesize=$-loadercode
 mainend
 mainsize=mainend-mainbegin
 
@@ -2374,7 +2245,6 @@ playerpages
 activeplayerid ds 1
 	align 2 ;for masks
 loadedplayermask ds 2
-availableplayermask ds 2
 plrfilepos ds 3
 plrfilehandle ds 1
 settingsbuffer ds settingsbuffersize

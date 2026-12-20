@@ -9,6 +9,7 @@ SYSTEM_MEMORY_END = 0x200 ;must not touch memory below this address
 	jp musicunload     ;function that frees all resources allocated in musicload and mutes the sound device
 	jp musicplay       ;function called in the main loop, should update progress variable
 	jp isfilesupported ;function to determine if this player can handle the file
+	                   ;GP asks it only about the extensions listed in extensionmap in main.asm, so register each new extension there
 	dw playernamestr   ;player name string
 	dw 0               ;address of error string
 	dw customui        ;address of custom UI elements
