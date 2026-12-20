@@ -2,7 +2,7 @@
 	include "../_sdk/sys_h.asm"
 	include "playerdefs.asm"
 
-NUM_PLAYERS = 6
+NUM_PLAYERS = 7
 SFN_SIZE = 13
 FILE_DATA_SIZE = 52 ;keep in sync with getfiledataoffset
 FILE_DISPLAY_INFO_OFFSET = 0
@@ -2016,6 +2016,7 @@ playerinfotable
 	dw moonmidstart%65536 : db moonmidstart/65536 : dw moonmidsize : dw gpsettings.usemoonmid
 	dw (plrpart1size+pt3start)%65536 : db (plrpart1size+pt3start)/65536 : dw pt3plrsize : dw gpsettings.usept3
 	dw (plrpart1size+vgmstart)%65536 : db (plrpart1size+vgmstart)/65536 : dw vgmplrsize : dw gpsettings.usevgm
+	dw (plrpart1size+plrpart2size+moonxmstart)%65536 : db (plrpart1size+plrpart2size+moonxmstart)/65536 : dw moonxmsize : dw gpsettings.usemoonxm
 	assert $-playerinfotable == NUM_PLAYERS*PLAYERINFO
 	assert NUM_PLAYERS < FILE_ATTRIB_PLAYER_ID_MASK ;id 15 means unknown player
 
@@ -2436,4 +2437,12 @@ plrpart2size=$
 
 	savebin "gp2.plr",0,plrpart2size
 
-plrfilesize=plrpart1size+plrpart2size
+	org 0
+moonxmstart
+	incbin "moonxm.bin"
+moonxmsize=$-moonxmstart
+plrpart3size=$
+
+	savebin "gp3.plr",0,plrpart3size
+
+plrfilesize=plrpart1size+plrpart2size+plrpart3size

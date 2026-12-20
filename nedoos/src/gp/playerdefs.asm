@@ -36,6 +36,7 @@ usept3 dw 0
 usevgm dw 0
 usemoonmod dw 0
 usemoonmid dw 0
+usemoonxm dw 0
 moonmoddefaultpanning dw 0
 midiuartdelayoverride dw 0
 mididevice dw 0

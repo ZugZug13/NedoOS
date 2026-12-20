@@ -213,6 +213,7 @@ musicplay
 	include "common/memorystream.asm"
 	include "common/opl4.asm"
 	include "common/muldiv.asm"
+	include "moonmod/common.asm"
 	include "moonmod/mod.asm"
 	include "moonmod/s3m.asm"
 	include "progress.asm"
