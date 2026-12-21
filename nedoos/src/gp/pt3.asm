@@ -511,6 +511,7 @@ midreadvarint
 	ld de,0
 	ld c,0
 .loop	memory_stream_read_byte b
+.addbyte ;b = a byte already read, cde = the number so far
 	ld a,e
 	rrca
 	xor b
@@ -562,19 +563,31 @@ midreadvarint
 	cp 0xff
 	jp z,.handlemeta
 	cp 0xf0
+	jr z,.sysex
+	cp 0xf7 ;a sysex continuation or escape: only its data is sent
 	jp nz,.finalize
-	call midreadvarint
-	ld d,0xf0
+.sysex
+;d = the first byte of the data length
+	push de
+	cp 0xf0
+	jr nz,.sysexlength
+	ld d,a
 	call_send_byte
+.sysexlength
+	pop bc
+	ld de,0
+	ld c,0
+	call midreadvarint.addbyte ;the data length, a sysex over 64 KB isn't supported
 .sendloop
-	memory_stream_read_byte e
-	ld d,e
+	ld a,d
+	or e
+	jr z,.skipdone
+	dec de
+	push de
+	memory_stream_read_byte d
 	call_send_byte
-	ld a,e
-	cp 0xf7
-	jr nz,.sendloop
-	ld (memorystreamcurrentaddr),hl
-	jr .finalize
+	pop de
+	jr .sendloop
 .handlemeta
 	ld a,d
 	cp 0x2f
@@ -584,7 +597,7 @@ midreadvarint
 	call midreadvarint
 	ld a,e
 	or d
-	jr z,.finalize
+	jr z,.skipdone
 	ld a,e
 	dec de
 	inc d
@@ -597,6 +610,7 @@ midreadvarint
 	djnz .skiploop
 	dec c
 	jr nz,.skiploop
+.skipdone
 	ld (memorystreamcurrentaddr),hl
 	jr .finalize
 .markdone

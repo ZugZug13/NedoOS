@@ -623,7 +623,7 @@ detectcpuspeed
 	jp print_hl
 
 measurewaitloop
-;out: hl = how many times midsendbyte's bit wait runs in 16 frames with waitspincount 0
+;out: hl = passes in 16 frames, with waitspincount 0 each pass is about 256 wait counts (the full wraparound)
 ;waitspincount is still 0 here, setupmidiuart runs after detectcpuspeed
 	call swapinterrupthandler ;avoid OS while benchmarking
 	halt
@@ -634,7 +634,7 @@ measurewaitloop
 	align 2,0 ;nop fill, runs once
 .block	inc hl
 .bitwait
-	wait_32us 48
+	wait_32us 39 ;this loop's own overhead: inc hl, ld a,(nn), cp n, jr c
 	ld a,(framecounter)
 	cp 17
 	jr c,.block

@@ -250,6 +250,7 @@ midreadvarint
 	ld de,0
 	ld c,0
 .loop	memory_stream_read_byte b
+.addbyte ;b = a byte already read, cde = the number so far
 	ld a,e
 	rrca
 	xor b
@@ -309,16 +310,34 @@ process_midi_event
 			cp 0xff
 			jp z,handle_meta_event
 			cp 0xf0
+			jr z,handle_sys_ex_event
+			cp 0xf7 ;a sysex continuation or escape
 			ret nz
-handle_sys_ex_event:            
-
-			ld hl,(memorystreamcurrentaddr)       
-.sendloop:
-			memory_stream_read_byte a
-			cp 0xf7
-			jr nz,.sendloop
-			ld (memorystreamcurrentaddr),hl            
-			ret 
+handle_sys_ex_event:
+;c = the first byte of the data length
+			ld hl,(memorystreamcurrentaddr)
+			ld b,c
+			ld de,0
+			ld c,0
+			call midreadvarint.addbyte ;the data length, a sysex over 64 KB isn't supported
+			ld a,e
+			or d
+			jr z,.skipdone
+			ld a,e
+			dec de
+			inc d
+			ld c,d
+			ld b,a
+.skiploop:
+			bit 6,h
+			call nz,memorystreamnextpage
+			inc hl
+			djnz .skiploop
+			dec c
+			jr nz,.skiploop
+.skipdone:
+			ld (memorystreamcurrentaddr),hl
+			ret
 
 _j_note_off:
 			memory_stream_read_1 d   	;data_byte_3 
@@ -1722,19 +1741,15 @@ midadvancetrack
 		cp 0xff
 		jp z,.handlemeta
 		cp 0xf0
+		jr z,.sysex
+		cp 0xf7 ;a sysex continuation or escape
 		jp nz,.finalize
-		call midreadvarint
-		ld d,0xf0
-;		call_send_byte
-.sendloop
-		memory_stream_read_byte e
-		ld d,e
-;		call_send_byte
-		ld a,e
-		cp 0xf7
-		jr nz,.sendloop
-		ld (memorystreamcurrentaddr),hl
-		jr .finalize
+.sysex
+		ld b,d ;the first byte of the data length
+		ld de,0
+		ld c,0
+		call midreadvarint.addbyte ;the data length, a sysex over 64 KB isn't supported
+		jr .skipdata
 .handlemeta
 		ld a,d
 		cp 0x2f
@@ -1742,9 +1757,10 @@ midadvancetrack
 		cp 0x51
 		jr z,.setduration
 		call midreadvarint
+.skipdata
 		ld a,e
 		or d
-		jr z,.finalize
+		jr z,.skipdone
 		ld a,e
 		dec de
 		inc d
@@ -1757,6 +1773,7 @@ midadvancetrack
 		djnz .skiploop
 		dec c
 		jr nz,.skiploop
+.skipdone
 		ld (memorystreamcurrentaddr),hl
 		jr .finalize
 .markdone
