@@ -101,7 +101,7 @@ midupdatetempo
 	jp drawcustomui
 
 midgetbpm
-;out: hl = BPM of smfinfo.tempo, rounded, at most 65535; a tempo of 0 counts as 1 mcs
+;out: hl = BPM of smfinfo.tempo, rounded, at most 65535; a tempo of 0 counts as 1 microsecond
 	ld hl,(smfinfo.tempo)
 	ld a,(smfinfo.tempo+2)
 	ld e,a

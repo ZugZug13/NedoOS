@@ -10,8 +10,8 @@
 ; holds smftitlelength+1 bytes), and reserves "smfinfo SMFINFO" and "smfplayer SMFPLAYER" in its uninitialised data.
 ; smfload leaves the raw title in smftitlebuffer, zero-terminated, and an empty string when the file has none.
 
-SMFDEFAULTTEMPO = 500000 ;mcs per quarter note
-SMFFRAMEMCS = 1000000/VSYNC_FREQ
+SMFDEFAULTTEMPO = 500000 ;microseconds per quarter note
+SMFFRAMEuS = 20480 ;fudged: a Pentagon frame (71680 T at 3.5 MHz) instead of 1000000/VSYNC_FREQ = 20408, which played 0.35% slow
 
 SMFMODENONE = 0
 SMFMODEGM = 1
@@ -23,7 +23,7 @@ format ds 1 ;0-2
 trackcount ds 1 ;1..SMFMAXTRACKS
 division ds 2 ;the header word: ticks per quarter note, or SMPTE when bit 15 is set
 mode ds 1 ;SMFMODE*: GS or XG wins over GM, otherwise the first reset found
-tempo ds 3 ;mcs per quarter note: the last tempo at tick 0 after smfload, then updated by playback
+tempo ds 3 ;microseconds per quarter note: the last tempo at tick 0 after smfload, then updated by playback
 tempochanged ds 1 ;set by every tempo event in playback, the player clears it
 titlelength ds 1 ;raw bytes in smftitlebuffer before its terminator, 0 = no title
 	ends
@@ -93,7 +93,7 @@ smfload
 	ret nz ;no tracks or more than SMFMAXTRACKS
 	memory_stream_read_2 b,c
 	ld (smfinfo.division),bc
-	ld de,SMFFRAMEMCS
+	ld de,SMFFRAMEuS
 	call uintmul16
 	add hl,hl : rl de
 	add hl,hl : rl de
@@ -646,7 +646,7 @@ smfmatchmode
 	ret
 
 smfsettempo
-;dehl = qnote duration in mcs, 0 counts as 1 (uintdiv32 never returns for a zero divisor)
+;dehl = qnote duration in microseconds, 0 counts as 1 (uintdiv32 never returns for a zero divisor)
 ;uses the alternate registers, ix and iy
 	ld a,d
 	or e
