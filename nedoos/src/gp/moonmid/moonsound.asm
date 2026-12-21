@@ -26,3 +26,16 @@ OPL4KEYONBIT = 0x80
 OPL4LFORESETBIT = 0x20
 OPL4PANMASK = 0x0f
 OPL4VIBRATODEPTHMASK = 0x07
+
+	macro opl4_write_wave
+;opl4writewave without the call, for the paths that run for every note
+;e = register
+;d = value
+;uses a
+	opl4_wait
+	ld a,e
+	out (MOON_WREG),a
+	opl4_wait
+	ld a,d
+	out (MOON_WDAT),a
+	endm

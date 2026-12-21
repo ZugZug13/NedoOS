@@ -27,6 +27,8 @@ MMIDNOTEONBIT = 0
 MMIDNOTERELEASEDBIT = 1 ;note off received while the sustain or sostenuto pedal holds the note
 MMIDNOTESOSTENUTOBIT = 2 ;the note was on when the sostenuto pedal went down
 
+MMIDORDERHOLE = 255 ;in mmidvoiceorder: the voice has started again; mmidgetvoice finds holes with inc a
+
 ;a YRW801 sound, the part of a region after its key range (yrw801imap_robo.asm)
 	struct YRW801SOUND
 tone ds 2 ;bits 0-8 = wave number

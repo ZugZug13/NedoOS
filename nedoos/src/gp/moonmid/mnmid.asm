@@ -87,7 +87,7 @@ mmidinitchannels
 	ret
 
 mmidinitvoices
-;clears every voice, numbers them and puts them in number order
+;clears and numbers every voice; as none has a start, all of them count as started at tick 0
 	ld hl,mmidvoices
 	ld iy,OPL4MAXWAVECHANNELS
 	xor a
@@ -105,18 +105,25 @@ mmidinitvoices
 	dec iyl
 	jp nz,.loop
 	ld hl,mmidvoiceorder
+	ld (mmidorderfree),hl
+	ld (mmidorderoldest),hl
 	ld b,OPL4MAXWAVECHANNELS
 .orderloop
-	ld (hl),a
+	ld (hl),MMIDORDERHOLE
 	inc l
-	inc a
 	djnz .orderloop
+	ld hl,mmidstarted
+	ld b,OPL4MAXWAVECHANNELS
+.startedloop
+	ld (hl),1
+	inc l
+	djnz .startedloop
+	ld a,OPL4MAXWAVECHANNELS
+	ld (mmidstartedcount),a
 	ld h,b
 	ld l,b
 	ld (mmidordertick+0),hl
 	ld (mmidordertick+2),hl
-	ld a,mmidvoiceorder%256 ;no voice has started: all of them count as tick 0
-	ld (mmidorderfirst),a
 	ret
 
 smfsysexbyte
@@ -220,6 +227,8 @@ mmidnoteoff
 	ld a,(mmidvoicecount)
 	dec a
 	ld (mmidvoicecount),a
+	ld a,mmidvoiceorder%256
+	ld (mmidorderfree),a ;the free voice may come before the ones found sounding
 .keyoff
 	dec l
 	ld a,(hl) ;MMIDVOICE.number
@@ -232,7 +241,7 @@ mmidnoteoff
 	and 255^OPL4KEYONBIT
 	ld (hl),a
 	ld d,a
-	call opl4writewave
+	opl4_write_wave
 	ld de,MMIDVOICE
 .skipvoice
 	pop hl
@@ -724,8 +733,6 @@ mmidnoteon
 ;out: ix = voice with its note data set
 	push de
 	call mmidgetvoice
-	push ix
-	pop hl
 	inc l
 	ld a,(hl) ;MMIDVOICE.active
 	or a
@@ -769,12 +776,12 @@ mmidnoteon
 	ld a,(ix+MMIDVOICE.number)
 	add a,OPL4REGFNUMBER
 	ld e,a
-	call opl4writewave
+	opl4_write_wave
 	ld d,c
 	ld a,e
 	sub OPL4REGFNUMBER-OPL4REGTONENUMBER
 	ld e,a
-	call opl4writewave ;starts loading the wave header
+	opl4_write_wave ;starts loading the wave header
 	ld (ix+MMIDVOICE.regmisc),OPL4LFORESETBIT
 	call mmidupdatepan
 	call mmidupdatepitch
@@ -802,7 +809,7 @@ mmidnoteon
 .envelopeloop
 	inc hl
 	ld d,(hl)
-	call opl4writewave
+	opl4_write_wave
 	ld a,e
 	add a,OPL4REGLEVELDECAY2-OPL4REGATTACKDECAY1
 	ld e,a
@@ -822,7 +829,8 @@ mmidnoteon
 	ld a,OPL4REGMISC
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
-	jp opl4writewave
+	opl4_write_wave
+	ret
 mmidupdatevibrato
 ;ix = voice, iy = channel
 ;depth = sound vibrato + (7 - sound vibrato)*mod wheel/128
@@ -858,7 +866,8 @@ mmidupdatevibrato
 	ld a,OPL4REGLFOVIBRATO
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
-	jp opl4writewave
+	opl4_write_wave
+	ret
 mmidupdatepan
 ;ix = voice, iy = channel
 ;pan = sound pan + channel pan (not on the drum channel), clamped to -7..7
@@ -896,7 +905,8 @@ mmidupdatepan
 	ld a,(ix+MMIDVOICE.number)
 	add a,OPL4REGMISC
 	ld e,a
-	jp opl4writewave
+	opl4_write_wave
+	ret
 
 mmidupdatepitchadjust
 ;ix = channel
@@ -984,7 +994,7 @@ mmidupdatepitch
 	ld a,OPL4REGOCTAVE
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
-	call opl4writewave
+	opl4_write_wave
 	ld a,(ix+MMIDVOICE.regfnumber)
 	and OPL4TONENUMBERBIT8
 	sla b
@@ -994,10 +1004,11 @@ mmidupdatepitch
 	ld a,e
 	sub OPL4REGOCTAVE-OPL4REGFNUMBER
 	ld e,a
-	jp opl4writewave
+	opl4_write_wave
+	ret
 
 .scale
-;a = key scaling, de = note*128
+;a = key scaling, not 0 (no region in the table has it: a zero product of a note below 60 would divide wrongly), de = note*128
 ;out: de = (note*128 - 60*128)*key scaling/100 + 60*128, rounded down
 ;keeps bc
 	push bc
@@ -1090,7 +1101,8 @@ mmidupdatevolume
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
 	ld (ix+MMIDVOICE.leveldirect),0
-	jp opl4writewave
+	opl4_write_wave
+	ret
 
 .scale
 ;a = 0..0x80, de = volume factor, l = 0
@@ -1117,32 +1129,105 @@ mmidupdatevolume
 	inc h
 	ret
 mmidgetvoice
-;out: ix = the free voice that started first, or else the sounding voice that started first, keyed off
-;the voice gets the current tick as its start and moves to its place in mmidvoiceorder
-;uses a, bc, de, hl
-	ld de,mmidvoiceorder
+;out: hl, ix = the free voice that started first, or else the sounding voice that started first, keyed off
+;the voice gets the current tick as its start
+;mmidvoiceorder has the voices that started before mmidordertick, by start tick, then by number; a voice taken from it
+;leaves a hole and is marked in mmidstarted. The first start in a new tick closes the holes and appends the marked
+;voices in number order.
+;uses a, bc, de
+	ld hl,(smfplayer.tickcounter+0)
+	ld de,(mmidordertick+0)
+	or a
+	sbc hl,de
+	jp nz,.newtick
+	ld hl,(smfplayer.tickcounter+2)
+	ld de,(mmidordertick+2)
+	sbc hl,de
+	jp nz,.newtick
+.search
 	ld a,(mmidvoicecount)
 	cp OPL4MAXWAVECHANNELS
 	jr z,.steal
-.findloop ;a voice is free, so this ends
+	ld de,(mmidorderfree)
+.findloop
+	ld a,e
+	cp (mmidvoiceorder+OPL4MAXWAVECHANNELS)%256
+	jr z,.findstarted
 	ld a,(de)
 	inc e
+	cp MMIDORDERHOLE
+	jr z,.findloop
+	ld c,a
 	mmid_voice_pointer
 	inc l
 	ld a,(hl) ;MMIDVOICE.active
 	or a
 	jr nz,.findloop
+	ld (mmidorderfree),de
 	dec l
 	push hl
 	pop ix
-	jr .move
+.take
+;c = voice number, de = the place after the voice's
+	dec e
+	ld a,MMIDORDERHOLE
+	ld (de),a
+	ld a,c
+	add a,mmidstarted%256
+	ld e,a
+	ld a,1
+	ld (de),a
+	ld a,(mmidstartedcount)
+	inc a
+	ld (mmidstartedcount),a
+	ld de,(smfplayer.tickcounter+0)
+	ld (ix+MMIDVOICE.activated+0),de
+	ld de,(smfplayer.tickcounter+2)
+	ld (ix+MMIDVOICE.activated+2),de
+	ret
+
+.findstarted
+;every voice left in mmidvoiceorder is sounding, so the free one has started in this tick and keeps its place
+	ld hl,mmidvoices+MMIDVOICE.active
+	ld de,MMIDVOICE
+.findstartedloop
+	ld a,(hl)
+	or a
+	jr z,.startedfound
+	add hl,de
+	jr .findstartedloop
+.startedfound
+	dec l
+	push hl
+	pop ix
+	ret
+
 .steal
+	ld de,(mmidorderoldest)
+.stealloop
+	ld a,e
+	cp (mmidvoiceorder+OPL4MAXWAVECHANNELS)%256
+	jr z,.stealstarted
 	ld a,(de)
 	inc e
-	push de
+	cp MMIDORDERHOLE
+	jr z,.stealloop
+	ld (mmidorderoldest),de
+	ld c,a
 	mmid_voice_pointer
 	push hl
 	pop ix
+	push de
+	call .keyoff
+	pop de
+	jr .take
+.stealstarted
+;all the voices have started in this tick, the first one is voice 0 and keeps its place
+	ld hl,mmidvoices
+	ld ix,mmidvoices
+.keyoff
+;ix = voice
+;keeps c, hl
 	ld a,(ix+MMIDVOICE.regmisc)
 	and 255^OPL4KEYONBIT
 	ld (ix+MMIDVOICE.regmisc),a
@@ -1150,69 +1235,54 @@ mmidgetvoice
 	ld a,(ix+MMIDVOICE.number)
 	add a,OPL4REGMISC
 	ld e,a
-	call opl4writewave
-	pop de
-.move
-;de = the place after the voice's: close the gap, the last place becomes free
-	ld h,d
-	ld l,e
-	dec e
-	ld c,e
+	jp opl4writewave
+
+.newtick
+	ld hl,(smfplayer.tickcounter+0)
+	ld (mmidordertick+0),hl
+	ld hl,(smfplayer.tickcounter+2)
+	ld (mmidordertick+2),hl
+	ld hl,mmidvoiceorder
+	ld (mmidorderfree),hl
+	ld (mmidorderoldest),hl
+	ld a,(mmidstartedcount) ;as many as there are holes
+	or a
+	jp z,.search
+	ld de,hl
+	ld b,a
+	xor a
+	ld (mmidstartedcount),a
+	jr .closeloop
+.keep
+	dec a
+	ld (de),a
+	inc e
+.closeloop
+	ld a,(hl)
+	inc l
+	inc a
+	jr nz,.keep
+	djnz .closeloop
+;no holes left: move the rest at once
 	ld a,(mmidvoiceorder+OPL4MAXWAVECHANNELS)%256
 	sub l
-	jr z,.last
-	push bc
-	ld c,a
-	ld b,0
+	jr z,.append
+	ld c,a ;b is 0
 	ldir
-	pop bc
-.last
-;b = first place of the voices that started in this tick, they stay in number order
-	ld hl,(smfplayer.tickcounter+2)
-	ld (ix+MMIDVOICE.activated+2),hl
-	push de
-	ld de,(mmidordertick+2)
-	ld (mmidordertick+2),hl
+.append
+	ld hl,mmidstarted
+.appendloop
+	ld a,(hl)
 	or a
-	sbc hl,de
-	ld a,h
-	or l
-	ld hl,(smfplayer.tickcounter+0)
-	ld (ix+MMIDVOICE.activated+0),hl
-	ld de,(mmidordertick+0)
-	ld (mmidordertick+0),hl
-	jr nz,.newtick
-	sbc hl,de
-	jr nz,.newtick
-	ld a,(mmidorderfirst)
-	ld b,a
-	ld a,c
-	cp b
-	jr nc,.sametick ;the voice was one of them already
-	dec b
-	jr .sametick
-.newtick
-	ld b,(mmidvoiceorder+OPL4MAXWAVECHANNELS-1)%256
-.sametick
-	pop de
-	ld a,b
-	ld (mmidorderfirst),a
-	ld c,(ix+MMIDVOICE.number)
-.insertloop
+	jr z,.nextstarted
+	ld (hl),0
+	ld a,l
+	sub mmidstarted%256
+	ld (de),a
+	inc e
 	ld a,e
-	cp b
-	jr z,.insert
-	dec e
-	ld a,(de)
-	cp c
-	jr c,.insertafter
-	inc e
-	ld (de),a
-	dec e
-	jr .insertloop
-.insertafter
-	inc e
-.insert
-	ld a,c
-	ld (de),a
-	ret
+	cp (mmidvoiceorder+OPL4MAXWAVECHANNELS)%256
+	jp z,.search
+.nextstarted
+	inc l
+	jr .appendloop

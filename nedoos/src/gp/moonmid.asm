@@ -187,15 +187,18 @@ smfplayer SMFPLAYER
 mmidchannels ds MMIDCHANNELSIZE*MMIDCHANNELCOUNT
 	align 256
 mmidvoices ds MMIDVOICE*OPL4MAXWAVECHANNELS ;mmid_voice_pointer needs the page start
-mmidvoiceorder ds OPL4MAXWAVECHANNELS ;voice numbers by start tick, then by number: the first free one is taken next
-	assert mmidvoiceorder/256 == (mmidvoiceorder+OPL4MAXWAVECHANNELS)/256 ;mmidgetvoice walks it with the low byte
-mmidorderfirst ds 1 ;low byte of the first place in mmidvoiceorder with a voice that started at mmidordertick
+mmidvoiceorder ds OPL4MAXWAVECHANNELS ;numbers of the voices that started before mmidordertick, by start tick, then by number
+mmidstarted ds OPL4MAXWAVECHANNELS ;by voice number: 1 if the voice started at mmidordertick, mmidvoiceorder has a hole for each
+	assert mmidvoiceorder/256 == (mmidstarted+OPL4MAXWAVECHANNELS)/256 ;mmidgetvoice walks both with the low byte
+mmidstartedcount ds 1
+mmidorderfree ds 2 ;place in mmidvoiceorder with no free voice before it
+mmidorderoldest ds 2 ;place in mmidvoiceorder with only holes before it
 mmidordertick ds 4 ;tick of the last voice start
 smfinfo SMFINFO
-titlestr ds TITLELENGTH+1
 	align 256
 mmidchanneltable ds MMIDCHANNELCOUNT*2 ;mmid_channel_pointer reads it with h = its high byte
 mmidvoicecount ds 1 ;voices with MMIDVOICE.active set, kept by mmidnoteon and mmidnoteoff
 midui MIDUI
+titlestr ds TITLELENGTH+1
 tempmemoryend
 	assert $ <= PLAYEREND ;ensure everything is within the player page

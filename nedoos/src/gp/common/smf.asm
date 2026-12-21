@@ -230,9 +230,8 @@ smfplay
 	sbc hl,de
 	jr c,.skiptrack
 	push bc
-	call smfplayevent
+	call smfplaytrack
 	pop bc
-	jr .trackloop
 .skiptrack
 	ld de,SMFTRACK
 	add ix,de
@@ -276,8 +275,14 @@ smfreadvarint
 	macro smfreadevent playback
 ;ix = track
 ;hl = memory stream address
-;playback = 1 sends the events to the player, 0 only walks over them (prescan)
+;playback = 1 sends the events to the player and goes on with .eventloop while the next one is due,
+;0 only walks over one event (prescan)
+	if playback
+	ld b,(hl) ;.eventloop has checked the page
+	inc hl
+	else
 	memory_stream_read_byte b
+	endif
 	bit 7,b
 	jr z,.runningstatus
 	memory_stream_read_byte c
@@ -440,7 +445,29 @@ smfreadvarint
 	endif
 .finalize
 	ld hl,(memorystreamcurrentaddr)
+	if playback
+	memory_stream_read_byte b
+	ld a,b
+	or a
+	jp z,.eventloop ;no delta: the next event is due too
+	jp m,.longdelta
+	ld (memorystreamcurrentaddr),hl
+	add a,a
+	ld l,a
+	ld h,0
+	ld b,h
+	ld c,h
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	jr .adddelta
+.longdelta
+	ld de,0
+	ld c,e
+	call smfreadvarint.addbyte
+	else
 	call smfreadvarint
+	endif
 	ld (memorystreamcurrentaddr),hl
 	ex de,hl
 	xor a
@@ -449,20 +476,39 @@ smfreadvarint
 	add hl,hl : rl c : rla
 	add hl,hl : rl c : rla
 	ld b,a
+.adddelta ;bchl = delta in 28.4
 	ld de,(ix+SMFTRACK.nexteventtick+0)
 	add hl,de
 	ld (ix+SMFTRACK.nexteventtick+0),hl
+	if playback
+	ex de,hl
+	endif
 	ld hl,(ix+SMFTRACK.nexteventtick+2)
 	adc hl,bc
 	ld (ix+SMFTRACK.nexteventtick+2),hl
 	endm
 
-smfplayevent
-;ix = track
+smfplaytrack
+;ix = track with a due event
+;handles all its due events; the end of the track returns from smfreadevent, its position isn't needed any more
 	ld hl,(ix+SMFTRACK.streamoffset+0)
 	ld de,(ix+SMFTRACK.streamoffset+2)
 	call memorystreamseek
+.eventloop
+;hl = memory stream address of a due event
+;stored after the page check, because F1-FE events read their delta from this address again
+	bit 6,h
+	call nz,memorystreamnextpage
+	ld (memorystreamcurrentaddr),hl
 	smfreadevent 1
+	ld bc,hl ;bcde = tick of the next event
+	ld hl,(smfplayer.tickcounter+0)
+	or a
+	sbc hl,de
+	ld hl,(smfplayer.tickcounter+2)
+	sbc hl,bc
+	ld hl,(memorystreamcurrentaddr)
+	jp nc,.eventloop
 	call memorystreamgetpos
 	ld (ix+SMFTRACK.streamoffset+0),hl
 	ld (ix+SMFTRACK.streamoffset+2),de
