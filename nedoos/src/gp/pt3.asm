@@ -9,23 +9,10 @@ MDLADDR = 0x8000
 TITLELENGTH = 64
 MEMORYSTREAMMAXPAGES = 210
 MEMORYSTREAMERRORMASK = 255
-MIDMAXTRACKS = 64
+SMFMAXTRACKS = 64
+smftitlebuffer equ titlestr
+smftitlelength equ TITLELENGTH
 MIDCHANNELS = 16
-
-	struct MIDTRACK
-lastcommand ds 1
-nexteventtick ds 4
-streamoffset ds 4
-	ends
-
-	struct MIDPLAYER
-filetype ds 1
-trackcount ds 1
-tickcounter ds 4
-ticksperupdate ds 4
-ticksperqnoteXupdatelen ds 4
-tracks ds MIDTRACK*MIDMAXTRACKS
-	ends
 
 	org PLAYERSTART
 
@@ -36,7 +23,7 @@ isfilesupported
 ;out: zf=1 if this player can handle the file and the sound hardware is available, zf=0 otherwise
 	call ismidfile
 	jr nz,.checkts
-	ld hl,midiplayerwindowui
+	ld hl,midiplayerwindowloading
 	ld (CUSTOMUIADDR),hl
 	ret
 .checkts
@@ -99,6 +86,8 @@ playerinit
 	ld (pageC000),a
 	ld hl,(ix+GPSETTINGS.idlemusichook)
 	ld (musicunload.idlemusichook),hl
+	ld hl,(ix+GPSETTINGS.drawcustomui)
+	ld (drawcustomui.callback),hl
 	call initmidi
 	call cleanupvars
 	ld hl,initokstr
@@ -140,6 +129,7 @@ musicload
 	jr nz,.ptfile
 	call resetandloadmidifile
 	jp nz,cleanupvars
+	call midprintinfo
 	ld a,255
 	ld (isplayingmidfile),a
 	ld hl,DEVICE_MIDI_UART_MASK
@@ -282,15 +272,24 @@ getconfig
 	include "common/muldiv.asm"
 	include "common/turbo.asm"
 	include "progress.asm"
-
-DEFAULT_QNOTE_DURATION_MCS = 500000
-
-VSYNC_MCS = 1000000/VSYNC_FREQ
+	include "common/smf.asm"
+	include "common/decimal.asm"
 
 midinitport
 .systemcode=$+1
 	jp 0 ;the copy in gp.com (midiuart.asm), set up by startup
 
+smfchannelevent
+;b = status, c = data 1, d = data 2 (3-byte events)
+	ld h,b
+	ld l,c
+	ld a,b
+	and 0x60
+	cp 0x40
+	jr z,midsend2 ;program change and channel pressure have one data byte
+	ld h,c
+	ld l,d
+	ld d,b
 midsend3
 ;dhl = data
 	call midsendbyte
@@ -299,6 +298,7 @@ midsend2
 	ld d,h
 	call midsendbyte
 	ld d,l
+smfsysexbyte
 midsendbyte
 ;d = data
 .systemcode=$+1
@@ -306,10 +306,6 @@ midsendbyte
 
 loadingerrorstr
 	db "Unable to load the file!",0
-badmidisignatureerrorstr
-	db "Invalid MIDI file!",0
-unsupportedmidierrorstr
-	db "Unsupported MIDI file!",0
 
 resetandloadmidifile
 ;hl = input file name
@@ -320,7 +316,9 @@ resetandloadmidifile
 	ld d,255
 	call midsendbyte
 	pop de
-	call midloadfile
+	call memorystreamloadfile
+	ld hl,loadingerrorstr
+	call z,smfload
 	ret z
 	ld (ERRORSTRINGADDR),hl
 	call turnturboon
@@ -328,116 +326,6 @@ resetandloadmidifile
 	or a
 	ret nz
 	jp memorystreamfree ;sets zf=0
-
-midloadfile
-;de = input file name
-;out: zf=1 if loaded, zf=0 and hl=error string otherwise
-	call memorystreamloadfile
-	ld hl,loadingerrorstr
-	ret nz
-	ld hl,midplayer
-	ld de,midplayer+1
-	ld bc,MIDPLAYER-1
-	ld (hl),0
-	ldir
-	call memorystreamstart
-	ld b,midheadersigsize
-	ld de,midheadersig
-	call midchecksignature
-	ld hl,badmidisignatureerrorstr
-	ret nz
-	memory_stream_read_2 c,a
-	ld (midplayer.filetype),a
-	memory_stream_read_2 c,a
-	ld (midplayer.trackcount),a
-	add a,-MIDMAXTRACKS-1
-	sbc a,a
-	ld hl,unsupportedmidierrorstr
-	ret nz
-	memory_stream_read_2 b,c
-	ld de,VSYNC_MCS
-	call uintmul16
-	add hl,hl : rl de
-	add hl,hl : rl de
-	add hl,hl : rl de
-	add hl,hl : rl de
-	ld (midplayer.ticksperqnoteXupdatelen+0),hl
-	ld (midplayer.ticksperqnoteXupdatelen+2),de
-	call midloadtracks
-	ld hl,unsupportedmidierrorstr
-	ret nz
-	call midsetprogressdelta
-	ld de,0
-	ld hl,14
-	call memorystreamseek
-	call midloadtracks
-	ld hl,unsupportedmidierrorstr
-	ret nz
-	ld hl,DEFAULT_QNOTE_DURATION_MCS%65536
-	ld de,DEFAULT_QNOTE_DURATION_MCS/65536
-	call setticksperupdate
-	xor a
-	ret
-
-midchecksignature
-;b = byte count
-;de = signature
-;out: zf=1 if ok, zf=0 otherwise
-	ld hl,(memorystreamcurrentaddr)
-.loop	memory_stream_read_byte c
-	ld a,(de)
-	cp c
-	ret nz
-	inc de
-	djnz .loop
-	ld (memorystreamcurrentaddr),hl
-	ret
-
-midloadtracks
-	ld ix,midplayer.tracks
-	ld iy,(midplayer.trackcount)
-.loop	ld b,midtracksigsize
-	ld de,midtracksig
-	call midchecksignature
-	ret nz
-	call memorystreamread4
-	ld l,b
-	ld h,c
-	push hl
-	ld e,a
-	push de
-	call memorystreamgetpos
-	push de
-	push hl
-	ld hl,(memorystreamcurrentaddr)
-	call midreadvarint
-	ld (memorystreamcurrentaddr),hl
-	ex de,hl
-	xor a
-	add hl,hl : rl c : rla
-	add hl,hl : rl c : rla
-	add hl,hl : rl c : rla
-	add hl,hl : rl c : rla
-	ld (ix+MIDTRACK.nexteventtick+0),hl
-	ld (ix+MIDTRACK.nexteventtick+2),c
-	ld (ix+MIDTRACK.nexteventtick+3),a
-	call memorystreamgetpos
-	ld (ix+MIDTRACK.streamoffset+0),hl
-	ld (ix+MIDTRACK.streamoffset+2),de
-	pop hl
-	pop de
-	pop bc
-	add hl,bc
-	ex de,hl
-	pop bc
-	adc hl,bc
-	ex de,hl
-	call memorystreamseek
-	ld bc,MIDTRACK
-	add ix,bc
-	dec iyl
-	jp nz,.loop
-	ret
 
 midmute
 	ld e,0xb0
@@ -464,274 +352,18 @@ midunload
 
 midplay
 	YIELD
-;advance tick counter
-	ld hl,(midplayer.tickcounter+0)
-	ld de,(midplayer.ticksperupdate+0)
-	add hl,de
-	ld (midplayer.tickcounter+0),hl
-	ex de,hl
-	ld hl,(midplayer.tickcounter+2)
-	ld bc,(midplayer.ticksperupdate+2)
-	adc hl,bc
-	ld (midplayer.tickcounter+2),hl
-	ex de,hl
-	call midgetprogress
-	call updateprogress
-;iterate through the tracks
-	ld ix,midplayer.tracks
-	ld a,(midplayer.trackcount)
-	ld b,a
-	ld c,0
-.trackloop
-	bit 7,(ix+MIDTRACK.streamoffset+3)
-	jr nz,.skiptrack
-	ld c,255
-	ld hl,(midplayer.tickcounter+0)
-	ld de,(ix+MIDTRACK.nexteventtick+0)
-	sub hl,de
-	ld hl,(midplayer.tickcounter+2)
-	ld de,(ix+MIDTRACK.nexteventtick+2)
-	sbc hl,de
-	jr c,.skiptrack
-	push bc
-	call midhandletrackevent
-	pop bc
-	jr .trackloop
-.skiptrack
-	ld de,MIDTRACK
-	add ix,de
-	djnz .trackloop
-	ld a,c
-	or a
+	call smfplay
+	ret z
+	call midupdateui
+	or 1
 	ret
 
-midreadvarint
-;hl = memory stream addr
-;out: cde = number, hl = memory stream addr
-	ld de,0
-	ld c,0
-.loop	memory_stream_read_byte b
-.addbyte ;b = a byte already read, cde = the number so far
-	ld a,e
-	rrca
-	xor b
-	and 0x80
-	xor b
-	rr c
-	rr de
-	ld c,d
-	ld d,e
-	ld e,a
-	bit 7,b
-	jr nz,.loop
-	ret
+	include "moonmid/ui.asm"
 
-	macro process_midi_event call_send_byte,call_send_2,call_send_3
-;ix = track
-;hl = memory stream address
-	memory_stream_read_byte b
-	bit 7,b
-	jr z,.gotdatabyte
-	ld (ix+MIDTRACK.lastcommand),b
-	memory_stream_read_byte d
-	jr .handlecommand
-.gotdatabyte
-	ld d,b
-	ld b,(ix+MIDTRACK.lastcommand)
-.handlecommand
-	ld a,b
-	rrca
-	rrca
-	rrca
-	rrca
-	and 7
-	ld c,a
-	add a,a
-	add a,c
-	ld (.commandtable),a
-.commandtable=$+1
-	jr $
-	jp .send3 ; 8 Note Off
-	jp .send3 ; 9 Note On
-	jp .send3 ; A Polyphonic Pressure
-	jp .send3 ; B Control Change	
-	jp .send2 ; C Program Change
-	jp .send2 ; D Channel Pressure
-	jp .send3 ; E Pitch Bend
-;;;;;;;;;;;;;;;;;;; F System
-	ld a,b
-	cp 0xff
-	jp z,.handlemeta
-	cp 0xf0
-	jr z,.sysex
-	cp 0xf7 ;a sysex continuation or escape: only its data is sent
-	jp nz,.finalize
-.sysex
-;d = the first byte of the data length
-	push de
-	cp 0xf0
-	jr nz,.sysexlength
-	ld d,a
-	call_send_byte
-.sysexlength
-	pop bc
-	ld de,0
-	ld c,0
-	call midreadvarint.addbyte ;the data length, a sysex over 64 KB isn't supported
-.sendloop
-	ld a,d
-	or e
-	jr z,.skipdone
-	dec de
-	push de
-	memory_stream_read_byte d
-	call_send_byte
-	pop de
-	jr .sendloop
-.handlemeta
-	ld a,d
-	cp 0x2f
-	jr z,.markdone
-	cp 0x51
-	jr z,.setduration
-	call midreadvarint
-	ld a,e
-	or d
-	jr z,.skipdone
-	ld a,e
-	dec de
-	inc d
-	ld c,d
-	ld b,a
-.skiploop
-	bit 6,h
-	call nz,memorystreamnextpage
-	inc hl
-	djnz .skiploop
-	dec c
-	jr nz,.skiploop
-.skipdone
-	ld (memorystreamcurrentaddr),hl
-	jr .finalize
-.markdone
-	set 7,(ix+MIDTRACK.streamoffset+3)
-	ret
-.setduration
-	call midreadvarint
-	memory_stream_read_byte a
-	memory_stream_read_byte d
-	memory_stream_read_byte e
-	ld (memorystreamcurrentaddr),hl
-	ex de,hl
-	ld e,a
-	ld d,0
-	push ix
-	call setticksperupdate
-	pop ix
-	jr .finalize
-.send2	ld (memorystreamcurrentaddr),hl
-	ld l,d
-	ld h,b
-	call_send_2
-	jr .finalize
-.send3	memory_stream_read_byte e
-	ld (memorystreamcurrentaddr),hl
-	ex de,hl
-	ld d,b
-	call_send_3
-.finalize
-	ld hl,(memorystreamcurrentaddr)
-	call midreadvarint
-	ld (memorystreamcurrentaddr),hl
-	ex de,hl
-	xor a
-	add hl,hl : rl c : rla
-	add hl,hl : rl c : rla
-	add hl,hl : rl c : rla
-	add hl,hl : rl c : rla
-	ld b,a
-	ld de,(ix+MIDTRACK.nexteventtick+0)
-	add hl,de
-	ld (ix+MIDTRACK.nexteventtick+0),hl
-	ld hl,(ix+MIDTRACK.nexteventtick+2)
-	adc hl,bc
-	ld (ix+MIDTRACK.nexteventtick+2),hl
-	endm
-
-midhandletrackevent
-;ix = track
-	ld hl,(ix+MIDTRACK.streamoffset+0)
-	ld de,(ix+MIDTRACK.streamoffset+2)
-	call memorystreamseek
-	process_midi_event <call midsendbyte>,<call midsend2>,<call midsend3>
-	call memorystreamgetpos
-	ld (ix+MIDTRACK.streamoffset+0),hl
-	ld (ix+MIDTRACK.streamoffset+2),de
-	ret
-
-midgetprogress
-;dehl = ticks
-;out: a = progress
-	ld a,e
-	add hl,hl : rla
-	add hl,hl : rla
-	ret
-
-midsetprogressdelta
-	ld ix,midplayer.tracks
-	ld a,(midplayer.trackcount)
-	ld b,a
-	ld c,0
-.trackloop
-	push bc
-	ld hl,(ix+MIDTRACK.streamoffset+0)
-	ld de,(ix+MIDTRACK.streamoffset+2)
-	call memorystreamseek
-.eventloop
-	call midadvancetrack
-	bit 7,(ix+MIDTRACK.streamoffset+3)
-	jr z,.eventloop
-	ld hl,(ix+MIDTRACK.nexteventtick+0)
-	ld de,(ix+MIDTRACK.nexteventtick+2)
-	call midgetprogress
-	pop bc
-	cp c
-	jr c,$+3
-	ld c,a
-	ld de,MIDTRACK
-	add ix,de
-	djnz .trackloop
-	ld a,c
-	jp setprogressdelta
-
-midadvancetrack
-;ix = track
-	ld hl,(memorystreamcurrentaddr)
-	process_midi_event < >,< >,< >
-	ret
-
-setticksperupdate
-;dehl = qnote duration in mcs
-	exx
-	ld hl,(midplayer.ticksperqnoteXupdatelen+0)
-	ld de,(midplayer.ticksperqnoteXupdatelen+2)
-	call uintdiv32
-	ld (midplayer.ticksperupdate+0),hl
-	ld (midplayer.ticksperupdate+2),de
-	ret
-
-midheadersig
-	db "MThd",0,0,0,6
-midheadersigsize = $-midheadersig
-midtracksig
-	db "MTrk"
-midtracksigsize = $-midtracksig
 initokstr
 	db "OK\r\n",0
 playernamestr
 	db "ProTracker/MIDI UART",0
-midiplayerwindowui
-	PROGRESSIVEPLAYERWINDOWTEMPLATE 0,musicprogress+1
 pt3playerwindowui
 	PROGRESSIVEPLAYERWINDOWTEMPLATE titlestr,musicprogress+1
 pt2playerwindowui
@@ -740,7 +372,9 @@ end
 
 titlestr ds TITLELENGTH+1
 isplayingmidfile ds 1
-midplayer MIDPLAYER
+smfinfo SMFINFO
+smfplayer SMFPLAYER
+midui MIDUI
 
 	assert $ <= PLAYEREND ;ensure everything is within the player page
 

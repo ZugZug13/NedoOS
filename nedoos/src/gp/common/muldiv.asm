@@ -1,6 +1,6 @@
 ;dehl = m
 ;dehl' = n
-;out: dehl = m/n
+;out: dehl = m/n; the .templo/.temphi slots hold (m/n)*n, so the remainder is m minus that (smfsettempo uses it)
 uintdiv32
 	ld a,h
 	cpl

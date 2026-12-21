@@ -1,173 +1,89 @@
-        struct YRW801_WAVE_DATA
+; SPDX-License-Identifier: GPL-2.0-or-later AND BSD-2-Clause
+; MoonSound MIDI player: constants and record layouts
+; Ported to NedoOS by Zorba (2025-10-13) from:
+; RoboPlay players/src/mid.c and mid.h (as of 2025-05-05), (C) 2025 RoboSoft Inc., BSD-2-Clause,
+;  https://gitlab.com/torihino/roboplay
+; ALSA sound/drivers/opl4/opl4_synth.c and yrw801.c, Copyright (c) 2003 by Clemens Ladisch, used under GPL-2.0-or-later
+; ALSA sound/core/seq/seq_midi_emul.c and include/sound/seq_midi_emul.h, Copyright (C) 1999 Steve Ratcliffe (based on awe_wave.c by Takashi Iwai),
+;  GPL-2.0-or-later: the note status bits and the RPN fields
+; 2026-12-21: fixed and refactored in GP style by Claude Opus (Anthropic) in Claude Code
+; License texts: LICENSES/ in the repository root
 
-tone                     ds 2       ;                      uint16_t
-pitch_offset             ds 2       ;                      int16_t 
-key_scaling              ds 1       ;                      uint8_t 
-panpot                   ds 1       ;                      int8_t  
-vibrato                  ds 1       ;                      uint8_t 
-tone_attenuate           ds 1       ;                      uint8_t 
-volume_factor            ds 1       ;                      uint8_t 
-reg_lfo_vibrato          ds 1       ;                     uint8_t 
-reg_attack_decay1        ds 1       ;                     uint8_t 
-reg_level_decay2         ds 1       ;                     uint8_t 
-reg_release_correction   ds 1       ;                     uint8_t 
-reg_tremolo              ds 1       ;                     uint8_t 
-        ends
+MIDICCMODWHEEL = 1
+MIDICCDATAENTRY = 6
+MIDICCVOLUME = 7
+MIDICCPAN = 10
+MIDICCEXPRESSION = 11
+MIDICCDATAENTRYLSB = 38
+MIDICCSUSTAIN = 64
+MIDICCSOSTENUTO = 66
+MIDICCNRPNLSB = 98
+MIDICCNRPNMSB = 99
+MIDICCRPNLSB = 100
+MIDICCRPNMSB = 101
 
-        struct MIDI_CHANNEL_DATA
-notes_status                    ds 128                       
-instrument                      ds 1 ;   uint8_t instrument; 
-vibrato                         ds 1 ;   uint8_t vibrato;    
-pitch_bend                      ds 2 ;   int16_t    pitch bend signed       midi_pitchbend
-gm_rpn_coarse_tuning            ds 2  ; int16_t signed
-gm_rpn_fine_tuning              ds 2  ; int16_t signed
-_MIDI_CTL_REGIST_PARM_NUM_MSB   ds 1 ;
-_MIDI_CTL_REGIST_PARM_NUM_LSB   ds 1 ;                                                
-_MIDI_CTL_MSB_DATA_ENTRY        ds 1 ;
-_MIDI_CTL_LSB_DATA_ENTRY        ds 1 ;
-gm_sustain                      ds 1
-panpot                          ds 1 ;   uint8_t panpot;     
-gm_rpn_pitch_bend_range         ds 2  ; int16_t signed
-param_type                      ds 1 ; /* RPN/NRPN */
-gm_volume                       ds 1
-gm_expression                   ds 1
+;bits of MMIDCHANNEL.notestatus
+MMIDNOTEONBIT = 0
+MMIDNOTERELEASEDBIT = 1 ;note off received while the sustain or sostenuto pedal holds the note
+MMIDNOTESOSTENUTOBIT = 2 ;the note was on when the sostenuto pedal went down
 
-drum_channel                    ds 1 ;   bool    drum_channel;
-               ends
+;a YRW801 sound, the part of a region after its key range (yrw801imap_robo.asm)
+	struct YRW801SOUND
+tone ds 2 ;bits 0-8 = wave number
+pitchoffset ds 2 ;signed, 100/128 cents
+keyscaling ds 1 ;percent, 100 = one semitone per key
+pan ds 1 ;signed, -7..7
+vibrato ds 1 ;vibrato depth with the mod wheel at 0
+toneattenuate ds 1
+volumefactor ds 1 ;0xfe = full scale
+reglfovibrato ds 1 ;register values for the banks OPL4REGLFOVIBRATO..OPL4REGTREMOLO
+regattackdecay1 ds 1
+regleveldecay2 ds 1
+regreleasecorrection ds 1
+regtremolo ds 1
+	ends
 
+	struct YRW801REGION
+keymin ds 1 ;0xff ends the region list of an instrument
+keymax ds 1
+sound YRW801SOUND
+	ends
 
+;the channel pointers in mmidchanneltable point at .instrument; note n has its status at .notestatus+127-n,
+;so it is (ix+(n xor 255)) relative to the pointer
+	struct MMIDCHANNEL,-128
+notestatus ds 128
+instrument ds 1
+vibrato ds 1 ;mod wheel
+pitchbend ds 2 ;signed, -8192..8191
+coarsetuning ds 2 ;signed, 100/128 cents
+finetuning ds 2 ;signed, 100/128 cents
+rpnmsb ds 1
+rpnlsb ds 1
+dataentrymsb ds 1
+dataentrylsb ds 1
+nrpn ds 1 ;1 after CC 98/99: data entry goes to a non-registered parameter, which is ignored
+sustain ds 1
+pan ds 1 ;signed, -8..7
+pitchbendrange ds 2 ;100/128 cents
+volume ds 1
+expression ds 1
+drumchannel ds 1
+	ends
+MMIDCHANNELSIZE = MMIDCHANNEL-MMIDCHANNEL.notestatus ;with a start offset, MMIDCHANNEL is the end offset
+	assert MMIDCHANNEL.instrument == 0 ;mmidprogramchange writes through the channel pointer
+	assert MMIDCHANNEL.volume == MMIDCHANNEL.pitchbendrange+2 && MMIDCHANNEL.expression == MMIDCHANNEL.volume+1 && MMIDCHANNEL.drumchannel == MMIDCHANNEL.expression+1 && MMIDCHANNEL.drumchannel+1 == MMIDCHANNEL ;mmidinitchannels writes them in order
 
-        struct VOICE_DATA
-number          ds 1  ;
-is_active       ds 1  ;
-activated       ds 4,0;
-midi_channel    ds 2,0  ;pointer to midi chanel data
-wave_data       ds 2,0  ;pointer to yrw801
-note            ds 1
-velocity        ds 1
-level_direct    ds 1
-reg_f_number    ds 1
-reg_misc        ds 1
-reg_lfo_vibrato ds 1
-        ends
-
-
-        struct TRACK_DATA
-
-waiting_for_t   ds 4
-waiting_for     ds 4
-streamoffset     ds 4,0
-currentoffset   ds 4,0
-track_finished  ds 1,0
-last_command    ds 1
-        ends
-
-        struct MIDI_HEADER
-
-file_format             ds 1       ;uint8_t   
-number_of_tracks        ds 1       ;uint8_t  
-ticks_per_qnote         ds 2 ;uint16_t
-ticksperqnoteXupdatelen ds 4 ;uint32_t
-
-midi_mode               ds 1;	/* MIDI operating mode */
-gs_master_volume        ds 1;   /* SYSEX master volume: 0-127 */
-gs_chorus_mode          ds 1;
-gs_reverb_mode          ds 1;
-
-g_track_data            ds TRACK_DATA*MAX_NR_OF_TRACKS
-g_midi_channel_data     ds MIDI_CHANNEL_DATA*NR_OF_MIDI_CHANNELS
-g_voice_data            ds VOICE_DATA * NR_OF_WAVE_CHANNELS
-        ends
-
-
-
-
-/*MIDI Controllers*/
-MIDI_CTL_MSB_BANK		= 0x00	/**< Bank selection */
-MIDI_CTL_MSB_MODWHEEL         	= 0x01	/**< Modulation */
-MIDI_CTL_MSB_BREATH           	= 0x02	/**< Breath */
-MIDI_CTL_MSB_FOOT             	= 0x04	/**< Foot */
-MIDI_CTL_MSB_PORTAMENTO_TIME 	= 0x05	/**< Portamento time */
-MIDI_CTL_MSB_DATA_ENTRY		= 0x06	/**< Data entry */
-MIDI_CTL_MSB_MAIN_VOLUME      	= 0x07	/**< Main volume */
-MIDI_CTL_MSB_BALANCE          	= 0x08	/**< Balance */
-MIDI_CTL_MSB_PAN              	= 0x0a	/**< Panpot */
-MIDI_CTL_MSB_EXPRESSION       	= 0x0b	/**< Expression */
-MIDI_CTL_MSB_EFFECT1		= 0x0c	/**< Effect1 */
-MIDI_CTL_MSB_EFFECT2		= 0x0d	/**< Effect2 */
-MIDI_CTL_MSB_GENERAL_PURPOSE1 	= 0x10	/**< General purpose 1 */
-MIDI_CTL_MSB_GENERAL_PURPOSE2 	= 0x11	/**< General purpose 2 */
-MIDI_CTL_MSB_GENERAL_PURPOSE3 	= 0x12	/**< General purpose 3 */
-MIDI_CTL_MSB_GENERAL_PURPOSE4 	= 0x13	/**< General purpose 4 */
-MIDI_CTL_LSB_BANK		= 0x20	/**< Bank selection */
-MIDI_CTL_LSB_MODWHEEL        	= 0x21	/**< Modulation */
-MIDI_CTL_LSB_BREATH           	= 0x22	/**< Breath */
-MIDI_CTL_LSB_FOOT             	= 0x24	/**< Foot */
-MIDI_CTL_LSB_PORTAMENTO_TIME 	= 0x25	/**< Portamento time */
-MIDI_CTL_LSB_DATA_ENTRY		= 0x26	/**< Data entry */
-MIDI_CTL_LSB_MAIN_VOLUME      	= 0x27	/**< Main volume */
-MIDI_CTL_LSB_BALANCE          	= 0x28	/**< Balance */
-MIDI_CTL_LSB_PAN              	= 0x2a	/**< Panpot */
-MIDI_CTL_LSB_EXPRESSION       	= 0x2b	/**< Expression */
-MIDI_CTL_LSB_EFFECT1		= 0x2c	/**< Effect1 */
-MIDI_CTL_LSB_EFFECT2		= 0x2d	/**< Effect2 */
-MIDI_CTL_LSB_GENERAL_PURPOSE1 	= 0x30	/**< General purpose 1 */
-MIDI_CTL_LSB_GENERAL_PURPOSE2 	= 0x31	/**< General purpose 2 */
-MIDI_CTL_LSB_GENERAL_PURPOSE3 	= 0x32	/**< General purpose 3 */
-MIDI_CTL_LSB_GENERAL_PURPOSE4 	= 0x33	/**< General purpose 4 */
-MIDI_CTL_SUSTAIN              	= 0x40	/**< Sustain pedal */
-MIDI_CTL_PORTAMENTO           	= 0x41	/**< Portamento */
-MIDI_CTL_SOSTENUTO            	= 0x42	/**< Sostenuto */
-MIDI_CTL_SUSTENUTO            	= 0x42	/**< Sostenuto (a typo in the older version) */
-MIDI_CTL_SOFT_PEDAL           	= 0x43	/**< Soft pedal */
-MIDI_CTL_LEGATO_FOOTSWITCH	= 0x44	/**< Legato foot switch */
-MIDI_CTL_HOLD2                	= 0x45	/**< Hold2 */
-MIDI_CTL_SC1_SOUND_VARIATION	= 0x46	/**< SC1 Sound Variation */
-MIDI_CTL_SC2_TIMBRE		= 0x47	/**< SC2 Timbre */
-MIDI_CTL_SC3_RELEASE_TIME	= 0x48	/**< SC3 Release Time */
-MIDI_CTL_SC4_ATTACK_TIME	= 0x49	/**< SC4 Attack Time */
-MIDI_CTL_SC5_BRIGHTNESS		= 0x4a	/**< SC5 Brightness */
-MIDI_CTL_SC6			= 0x4b	/**< SC6 */
-MIDI_CTL_SC7			= 0x4c	/**< SC7 */
-MIDI_CTL_SC8			= 0x4d	/**< SC8 */
-MIDI_CTL_SC9			= 0x4e	/**< SC9 */
-MIDI_CTL_SC10			= 0x4f	/**< SC10 */
-MIDI_CTL_GENERAL_PURPOSE5     	= 0x50	/**< General purpose 5 */
-MIDI_CTL_GENERAL_PURPOSE6     	= 0x51	/**< General purpose 6 */
-MIDI_CTL_GENERAL_PURPOSE7     	= 0x52	/**< General purpose 7 */
-MIDI_CTL_GENERAL_PURPOSE8     	= 0x53	/**< General purpose 8 */
-MIDI_CTL_PORTAMENTO_CONTROL	= 0x54	/**< Portamento control */
-MIDI_CTL_E1_REVERB_DEPTH	= 0x5b	/**< E1 Reverb Depth */
-MIDI_CTL_E2_TREMOLO_DEPTH	= 0x5c	/**< E2 Tremolo Depth */
-MIDI_CTL_E3_CHORUS_DEPTH	= 0x5d	/**< E3 Chorus Depth */
-MIDI_CTL_E4_DETUNE_DEPTH	= 0x5e	/**< E4 Detune Depth */
-MIDI_CTL_E5_PHASER_DEPTH	= 0x5f	/**< E5 Phaser Depth */
-MIDI_CTL_DATA_INCREMENT       	= 0x60	/**< Data Increment */
-MIDI_CTL_DATA_DECREMENT       	= 0x61	/**< Data Decrement */
-MIDI_CTL_NONREG_PARM_NUM_LSB  	= 0x62	/**< Non-registered parameter number */
-MIDI_CTL_NONREG_PARM_NUM_MSB  	= 0x63	/**< Non-registered parameter number */
-MIDI_CTL_REGIST_PARM_NUM_LSB  	= 0x64	/**< Registered parameter number */
-MIDI_CTL_REGIST_PARM_NUM_MSB	= 0x65	/**< Registered parameter number */
-MIDI_CTL_ALL_SOUNDS_OFF		= 0x78	/**< All sounds off */
-MIDI_CTL_RESET_CONTROLLERS	= 0x79	/**< Reset Controllers */
-MIDI_CTL_LOCAL_CONTROL_SWITCH	= 0x7a	/**< Local control switch */
-MIDI_CTL_ALL_NOTES_OFF		= 0x7b	/**< All notes off */
-MIDI_CTL_OMNI_OFF		= 0x7c	/**< Omni off */
-MIDI_CTL_OMNI_ON		= 0x7d	/**< Omni on */
-MIDI_CTL_MONO1			= 0x7e	/**< Mono1 */
-MIDI_CTL_MONO2			= 0x7f	/**< Mono2 */
-
-
-/* MIDI mode */
-SNDRV_MIDI_MODE_NONE	=  0;	/* Generic midi */
-SNDRV_MIDI_MODE_GM	=  1
-SNDRV_MIDI_MODE_GS	=  2
-SNDRV_MIDI_MODE_XG	=  3
-SNDRV_MIDI_MODE_MT32	=  4
-
-/* MIDI note state */
-SNDRV_MIDI_NOTE_OFF             =   0x00
-SNDRV_MIDI_NOTE_ON              =   0x01
-SNDRV_MIDI_NOTE_RELEASED        =   0x02
-SNDRV_MIDI_NOTE_SOSTENUTO       =   0x04
-SNDRV_MIDI_NOTE_SOSTENUTO_NEG   =   0xfb
+	struct MMIDVOICE
+number ds 1 ;OPL4 wave channel
+active ds 1
+activated ds 4 ;tick counter at the note start, 0 after the voice was taken for another note
+channel ds 2 ;MMIDCHANNEL pointer
+wave ds 2 ;YRW801SOUND pointer
+note ds 1
+velocity ds 1
+leveldirect ds 1
+regfnumber ds 1 ;last values of the registers
+regmisc ds 1
+reglfovibrato ds 1
+	ends
