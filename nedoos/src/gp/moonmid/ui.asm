@@ -36,6 +36,7 @@ midprintinfo
 	ld hl,smftitlebuffer
 	ld a,(smfinfo.titlelength)
 	ld b,a
+	call maskshiftjis
 	call cp1251tocp866
 	ld a,(smfinfo.format)
 	add a,'0'
@@ -189,6 +190,86 @@ midsettempostr
 	inc hl
 	jr .padloop
 .done	ld (hl),0
+	ret
+
+maskshiftjis
+;hl = zero-terminated string, b = its length in bytes
+;out: hl = string, b = its new length
+;if the string looks like Shift-JIS replaces every Japanese character with one '?', in place
+	push hl
+	push bc
+	call isshiftjis
+	pop bc
+	pop hl
+	ret nc
+	push hl
+	ld d,h
+	ld e,l
+	ld c,0
+.loop
+	ld a,(hl)
+	inc hl
+	cp 0x80
+	jr c,.store
+	call isshiftjislead
+	jr nc,.mask
+	inc hl
+	dec b
+	jr nz,$+3
+	inc b ;cut in the middle of a character, end the loop
+.mask
+	ld a,'?'
+.store
+	ld (de),a
+	inc de
+	inc c
+	djnz .loop
+	ld b,c
+	pop hl
+	ret
+
+isshiftjis
+;hl = zero-terminated string, b = its length in bytes
+;out: cf=1 if it has a character with the lead byte 0x81-0x83 (kana, symbols) right before one with 0x81-0x9f,
+;cp1251 has rare letters and punctuation there
+	inc b
+	jr .next
+.loop
+	ld a,(hl)
+	inc hl
+	call isshiftjislead
+	jr nc,.next
+	dec b
+	jr z,.no ;cut in the middle of a character
+	cp 0x84
+	ld a,(hl)
+	inc hl
+	jr nc,.next
+	cp 0x40
+	jr c,.next
+	ld a,(hl)
+	sub 0x81
+	cp 0x9f-0x81+1
+	ret c
+.next
+	djnz .loop
+.no
+	or a
+	ret
+
+isshiftjislead
+;a = byte
+;out: cf=1 if it's the first byte of a two-byte character, 0x81-0x9f or 0xe0-0xfc
+;keeps a
+	cp 0x81
+	ccf
+	ret nc
+	cp 0xa0
+	ret c
+	cp 0xe0
+	ccf
+	ret nc
+	cp 0xfd
 	ret
 
 cp1251tocp866

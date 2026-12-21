@@ -253,64 +253,36 @@ mmidcontrolchange
 	push ix
 	ld hl,.done
 	push hl ;the controller handlers return through .done
-	ld a,e
-	ld (.sustainchannel),a
-	ld (.sostenutochannel),a
 	mmid_channel_pointer
 	push hl
 	pop ix
-;controllers 64-69 and 80-83 are switches: values 64-127 become 128, 0-63 become 0
+;the most frequent controllers come first
 	ld a,c
-	cp 64
-	jp c,.notswitch
-	cp 83+1
-	jp nc,.notswitch
-	cp 69+1
-	jp c,.switch
-	cp 80
-	jp c,.notswitch
-.switch
-	ld a,0x40
-	and d
-	add a,a
-	ld d,a
-.notswitch
-	ld a,MIDICCMODWHEEL
-	cp c
-	jp z,.modwheel
-	ld a,MIDICCVOLUME
-	cp c
+	cp MIDICCVOLUME
 	jp z,.volume
-	ld a,MIDICCEXPRESSION
-	cp c
+	cp MIDICCEXPRESSION
 	jp z,.expression
-	ld a,MIDICCDATAENTRY
-	cp c
-	jp z,.dataentry
-	ld a,MIDICCPAN
-	cp c
+	cp MIDICCMODWHEEL
+	jp z,.modwheel
+	cp MIDICCPAN
 	jp z,.pan
-	ld a,MIDICCDATAENTRYLSB
-	cp c
-	jp z,.dataentrylsb
-	ld a,MIDICCNRPNLSB
-	cp c
-	jp z,.nrpn
-	ld a,MIDICCNRPNMSB
-	cp c
-	jp z,.nrpn
-	ld a,MIDICCRPNLSB
-	cp c
-	jp z,.rpnlsb
-	ld a,MIDICCRPNMSB
-	cp c
-	jp z,.rpnmsb
-	ld a,MIDICCSUSTAIN
-	cp c
+	cp MIDICCSUSTAIN
 	jp z,.sustain
-	ld a,MIDICCSOSTENUTO
-	cp c
+	cp MIDICCDATAENTRY
+	jp z,.dataentry
+	cp MIDICCDATAENTRYLSB
+	jp z,.dataentrylsb
+	cp MIDICCSOSTENUTO
 	jp z,.sostenuto
+	cp MIDICCNRPNLSB
+	ret c
+	jp z,.nrpn
+	cp MIDICCNRPNMSB
+	jp z,.nrpn
+	cp MIDICCRPNLSB
+	jp z,.rpnlsb
+	cp MIDICCRPNMSB
+	jp z,.rpnmsb
 	ret
 .done
 	pop ix
@@ -423,11 +395,14 @@ mmidcontrolchange
 	jp mmidupdatepitchadjust
 
 .sustain
-	ld (ix+MMIDCHANNEL.sustain),d
+;values 64-127 are pedal down, 0-63 pedal up
 	ld a,d
-	and a
+	and 0x40
+	ld (ix+MMIDCHANNEL.sustain),a
 	ret nz
 ;pedal up: release the notes it held
+	ld a,e
+	ld (.sustainchannel),a
 	ld a,0xff
 .sustainloop
 	ld (.sustainstatus1),a
@@ -452,8 +427,8 @@ mmidcontrolchange
 	ret
 
 .sostenuto
-	ld a,d
-	and a
+;values 64-127 are pedal down, 0-63 pedal up
+	bit 6,d
 	jp z,.sostenutooff
 ;pedal down: mark the notes that are on
 	ld a,0xff
@@ -478,6 +453,8 @@ mmidcontrolchange
 	ret
 .sostenutooff
 ;pedal up: release the marked notes that got a note off
+	ld a,e
+	ld (.sostenutochannel),a
 	ld a,0xff
 .sostenutooffloop
 	ld (.sostenutooffstatus1),a
