@@ -22,26 +22,17 @@
 	ld l,a
 	endm
 
-	macro mmid_note_voice
-;a = index in mmidnotevoices
-;out: iy = sound, ix = voice
+	macro mmid_voice_pointer
+;a = voice number
+;out: hl = voice
 	add a,a
 	add a,a
-	ld d,0
-	ld e,a
-	ld hl,mmidnotevoices
-	add hl,de
-	ld e,(hl)
-	inc hl
-	ld d,(hl)
-	inc hl
-	push de
-	pop iy
-	ld e,(hl)
-	inc hl
-	ld d,(hl)
-	push de
-	pop ix
+	add a,a
+	add a,a ;only this one can carry
+	ld l,a
+	ld a,HIGH mmidvoices
+	adc a,0
+	ld h,a
 	endm
 
 
@@ -96,7 +87,7 @@ mmidinitchannels
 	ret
 
 mmidinitvoices
-;clears every voice and numbers them
+;clears every voice, numbers them and puts them in number order
 	ld hl,mmidvoices
 	ld iy,OPL4MAXWAVECHANNELS
 	xor a
@@ -113,6 +104,19 @@ mmidinitvoices
 	inc d
 	dec iyl
 	jp nz,.loop
+	ld hl,mmidvoiceorder
+	ld b,OPL4MAXWAVECHANNELS
+.orderloop
+	ld (hl),a
+	inc l
+	inc a
+	djnz .orderloop
+	ld h,b
+	ld l,b
+	ld (mmidordertick+0),hl
+	ld (mmidordertick+2),hl
+	ld a,mmidvoiceorder%256 ;no voice has started: all of them count as tick 0
+	ld (mmidorderfirst),a
 	ret
 
 smfsysexbyte
@@ -147,87 +151,93 @@ smfchannelevent
 mmidnoteoff
 ;c = note, e = channel
 ;keys the note's voices off unless the sustain or sostenuto pedal holds the note
-;uses everything except ix
+;uses everything except ix, iy
+	push ix
+	mmid_channel_pointer
+	push hl
+	pop ix
 	ld a,c
 	and 0x7f
 	ld c,a
 	cpl
-	ld (.status1),a
-	ld (.status2),a
-	ld (.status3),a
-	ld (.status4),a
-	ld (.status5),a
-	ld (.status6),a
-	push ix
-	mmid_channel_pointer
-	ld (.channel),hl
-	push hl
-	pop ix
-.status1=$+2
-	ld a,(ix+0)
-	and 1<<MMIDNOTEONBIT
-	jp z,.done
-	ld a,(ix+MMIDCHANNEL.sustain)
-	and a
-	jr z,.checksostenuto
-.status2=$+2
-	ld a,(ix+0)
-	or 1<<MMIDNOTERELEASEDBIT
-.status3=$+2
-	ld (ix+0),a
-	jp .done
-.checksostenuto
-.status4=$+2
-	ld a,(ix+0)
-	bit MMIDNOTESOSTENUTOBIT,a
-	jr z,.release
-	or 1<<MMIDNOTERELEASEDBIT
-.status5=$+2
-	ld (ix+0),a
-	jp .done
-.release
-.status6=$+2
-	ld (ix+0),0
-	ld ix,mmidvoices
-	ld iy,OPL4MAXWAVECHANNELS
-.voiceloop
-	ld a,(ix+MMIDVOICE.note)
-	cp c
-	jr nz,.nextvoice
-	ld a,(ix+MMIDVOICE.activated+0)
-	or (ix+MMIDVOICE.activated+1)
-	or (ix+MMIDVOICE.activated+2)
-	or (ix+MMIDVOICE.activated+3)
-	jr z,.nextvoice
-	ld hl,(ix+MMIDVOICE.channel)
-.channel=$+1
-	ld de,0
-	and a
-	sbc hl,de
-	jr nz,.nextvoice
-	ld a,(ix+MMIDVOICE.active)
-	or a
-	jr z,$+6 ;a voice released earlier can match a later note off again
-	ld hl,mmidvoicecount
-	dec (hl)
-	ld (ix+MMIDVOICE.active),0
-	ld a,(ix+MMIDVOICE.regmisc)
-	and 255^OPL4KEYONBIT
-	ld (ix+MMIDVOICE.regmisc),a
-	ld d,a
-	ld a,OPL4REGMISC
-	add a,(ix+MMIDVOICE.number)
 	ld e,a
-	call opl4writewave
-.nextvoice
+	ld d,0xff
+	add hl,de ;the note's status
+	ld a,(hl)
+	bit MMIDNOTEONBIT,a
+	jr z,.done
+	ld b,a
+	ld a,(ix+MMIDCHANNEL.sustain)
+	or a
+	jr nz,.hold
+	bit MMIDNOTESOSTENUTOBIT,b
+	jr z,.release
+.hold
+	set MMIDNOTERELEASEDBIT,b
+	ld (hl),b
+	jr .done
+.release
+	ld (hl),0
+	ld hl,mmidvoices+MMIDVOICE.note
 	ld de,MMIDVOICE
-	add ix,de
-	dec iyl
-	jr nz,.voiceloop
+	ld b,OPL4MAXWAVECHANNELS
+	ld a,c
+.voiceloop
+	cp (hl)
+	jr z,.samenote
+.nextvoice
+	add hl,de
+	djnz .voiceloop
 .done
 	pop ix
 	ret
-
+.samenote
+	push hl
+	dec l
+	dec l
+	dec l
+	ld a,(hl) ;MMIDVOICE.channel
+	cp ixh
+	jr nz,.skipvoice
+	dec l
+	ld a,(hl)
+	cp ixl
+	jr nz,.skipvoice
+	dec l
+	ld a,(hl) ;MMIDVOICE.activated
+	dec l
+	or (hl)
+	dec l
+	or (hl)
+	dec l
+	or (hl)
+	jr z,.skipvoice
+	dec l
+	ld a,(hl) ;MMIDVOICE.active
+	or a
+	jr z,.keyoff ;a voice released earlier can match a later note off again
+	ld (hl),0
+	ld a,(mmidvoicecount)
+	dec a
+	ld (mmidvoicecount),a
+.keyoff
+	dec l
+	ld a,(hl) ;MMIDVOICE.number
+	add a,OPL4REGMISC
+	ld e,a
+	ld a,l
+	add a,MMIDVOICE.regmisc
+	ld l,a
+	ld a,(hl)
+	and 255^OPL4KEYONBIT
+	ld (hl),a
+	ld d,a
+	call opl4writewave
+	ld de,MMIDVOICE
+.skipvoice
+	pop hl
+	ld a,c
+	jr .nextvoice
 mmidcontrolchange
 ;c = controller, d = value, e = channel
 ;uses everything except ix
@@ -305,40 +315,17 @@ mmidcontrolchange
 	ld (ix+MMIDCHANNEL.expression),d
 .updatevolume
 ;sets the level of the channel's sounding voices
-	ld hl,.volumevoice
+	ld hl,mmidupdatevolume
 	jp mmidforchannelvoices
-.volumevoice
-	ld hl,(ix+MMIDVOICE.wave)
-	push iy
-	push hl
-	pop iy
-	ld a,(iy+YRW801SOUND.toneattenuate)
-	ld (mmidupdatevolume.toneattenuate),a
-	ld a,(iy+YRW801SOUND.volumefactor)
-	ld (mmidupdatevolume.volumefactor),a
-	pop iy
-	jp mmidupdatevolume
 
 .modwheel
 ;sets the vibrato depth of the channel's sounding voices, except on the drum channel
 	ld (ix+MMIDCHANNEL.vibrato),d
-	ld a,d
-	ld (mmidupdatevibrato.modwheel),a
-	ld hl,.modwheelvoice
-	jp mmidforchannelvoices
-.modwheelvoice
-	ld a,(iy+MMIDCHANNEL.drumchannel)
-	and a
+	ld a,(ix+MMIDCHANNEL.drumchannel)
+	or a
 	ret nz
-	ld hl,(ix+MMIDVOICE.wave)
-	push iy
-	push hl
-	pop iy
-	ld a,(iy+YRW801SOUND.vibrato)
-	pop iy
-	ld (mmidupdatevibrato.wavevibrato),a
-	jp mmidupdatevibrato
-
+	ld hl,mmidupdatevibrato
+	jp mmidforchannelvoices
 .pan
 	ld a,MMIDDRUMCHANNEL
 	cp e
@@ -350,17 +337,8 @@ mmidcontrolchange
 	sra a
 	ld (ix+MMIDCHANNEL.pan),a
 ;sets the pan of the channel's sounding voices
-	ld hl,.panvoice
+	ld hl,mmidupdatepan
 	jp mmidforchannelvoices
-.panvoice
-	ld hl,(ix+MMIDVOICE.wave)
-	push iy
-	push hl
-	pop iy
-	ld a,(iy+YRW801SOUND.pan)
-	pop iy
-	ld (mmidupdatepan.wavepan),a
-	jp mmidupdatepan
 
 .nrpn
 	ld (ix+MMIDCHANNEL.nrpn),1
@@ -415,7 +393,7 @@ mmidcontrolchange
 .rpnbendrange
 	pop hl
 	ld (ix+MMIDCHANNEL.pitchbendrange),hl
-	ret
+	jp mmidupdatepitchadjust
 .rpnfinetuning
 	pop hl
 	and a
@@ -426,14 +404,14 @@ mmidcontrolchange
 	sbc a,a
 	ld h,a
 	ld (ix+MMIDCHANNEL.finetuning),hl
-	ret
+	jp mmidupdatepitchadjust
 .rpncoarsetuning
 	pop hl
 	and a
 	ld bc,8192
 	sbc hl,bc
 	ld (ix+MMIDCHANNEL.coarsetuning),hl
-	ret
+	jp mmidupdatepitchadjust
 
 .sustain
 	ld (ix+MMIDCHANNEL.sustain),d
@@ -550,6 +528,7 @@ mmidpitchbend
 	and a
 	sbc hl,bc
 	ld (ix+MMIDCHANNEL.pitchbend),hl
+	call mmidupdatepitchadjust
 	ld hl,mmidupdatepitch
 	call mmidforchannelvoices
 	pop ix
@@ -560,35 +539,57 @@ mmidforchannelvoices
 ;calls the routine with ix = voice, iy = channel for every sounding voice of the channel
 ;the routine may change everything except ix and iy
 ;uses everything except ix
+	ld a,(mmidvoicecount)
+	or a
+	ret z
+	ld c,a ;sounding voices left
 	ld (.routine),hl
-	ld (.channel),ix
-	ld (.channel2),ix
 	push ix
-	ld ix,mmidvoices
+	push ix
+	pop iy
+	ld hl,mmidvoices+MMIDVOICE.active
+	ld de,MMIDVOICE
 	ld b,OPL4MAXWAVECHANNELS
 .loop
-	ld a,(ix+MMIDVOICE.active)
-	and a
-	jr z,.next
-	ld hl,(ix+MMIDVOICE.channel)
-.channel=$+1
-	ld de,0
-	and a
-	sbc hl,de
-	jr nz,.next
-	push bc
-.channel2=$+2
-	ld iy,0
-.routine=$+1
-	call 0
-	pop bc
+	ld a,(hl)
+	or a
+	jr nz,.active
 .next
-	ld de,MMIDVOICE
-	add ix,de
+	add hl,de
 	djnz .loop
+.done
 	pop ix
 	ret
-
+.active
+	ld a,l
+	add a,MMIDVOICE.channel-MMIDVOICE.active
+	ld l,a
+	ld a,(hl) ;the low byte identifies the channel
+	cp iyl
+	ld a,l
+	ld l,MMIDVOICE.channel-MMIDVOICE.active
+	jr nz,.skip
+	push bc
+	sub MMIDVOICE.channel
+	ld l,a
+	push hl
+	pop ix
+	push hl
+.routine=$+1
+	call 0
+	pop hl
+	inc l
+	pop bc
+	ld de,MMIDVOICE
+	dec c
+	jr nz,.next
+	jr .done
+.skip
+	sub l
+	ld l,a
+	dec c
+	jr nz,.next
+	jr .done
 mmidnoteon
 ;c = note, d = velocity, e = channel
 ;starts a voice for each of the first two regions that contain the note; velocity 0 is a note off
@@ -597,184 +598,171 @@ mmidnoteon
 	and 0x7f
 	jp z,mmidnoteoff
 	ld (.velocity),a
+	push ix
+	mmid_channel_pointer
+	push hl
+	pop iy ;iy = channel from here on
 	ld a,c
 	and 0x7f
 	ld (.note),a
 	cpl
-	ld (.status),a
-	push ix
-	mmid_channel_pointer
-	ld (.channel),hl
-	push hl
-	pop ix
-.status=$+2
-	ld (ix+0),1<<MMIDNOTEONBIT
-	ld a,(ix+MMIDCHANNEL.vibrato)
-	ld (mmidupdatevibrato.modwheel),a
-	xor a
-	ld (mmidnotevoicecount),a
-	ld hl,mmidnotevoices
-	ld (mmidnotevoiceptr),hl
-	ld a,(ix+MMIDCHANNEL.drumchannel)
-	and a
+	ld e,a
+	ld d,0xff
+	add hl,de
+	ld (hl),1<<MMIDNOTEONBIT
+	ld a,(iy+MMIDCHANNEL.drumchannel)
+	or a
 	jr z,.melodic
 ;the drum regions are one per key, 0x23-0x52
-	ld hl,mmidinstruments+0x80*2
-	ld a,(hl)
-	inc hl
-	ld h,(hl)
-	ld l,a
 	ld a,c
-	cp 0x23
-	jp c,.done
-	cp 0x53
-	jp nc,.done
 	sub 0x23
-	ld d,0
-	ld e,a
-	ex de,hl
+	jr c,.done
+	cp 0x53-0x23
+	jr nc,.done
+	ld h,0
+	ld l,a
 	add hl,hl
 	add hl,hl
 	add hl,hl
 	add hl,hl
+	ld de,(mmidinstruments+0x80*2)
 	add hl,de
 	inc hl
 	inc hl ;YRW801REGION.sound
-	ld de,(mmidnotevoiceptr)
-	ld a,l
-	ld (de),a
-	inc de
-	ld a,h
-	ld (de),a
-	ld hl,(mmidnotevoiceptr)
-	ld de,4
-	add hl,de
-	ld (mmidnotevoiceptr),hl
-	ld hl,mmidnotevoicecount
-	inc (hl)
-	jr .startvoices
+	ex de,hl
+	call .takevoice
+	jr .onevoice
 .melodic
-	ld a,(ix+MMIDCHANNEL.instrument)
-	add a,a
-	ld d,0
-	ld e,a
-	ld hl,mmidinstruments
+	ld h,a
+	ld l,(iy+MMIDCHANNEL.instrument)
+	add hl,hl
+	ld de,mmidinstruments
 	add hl,de
 	ld a,(hl)
 	inc hl
 	ld h,(hl)
 	ld l,a
-.regionloop
-	ld a,(hl)
-	cp 0xff
-	jr z,.startvoices
-	cp c
-	jr z,.keyminmatch
-	jr c,.checkkeymax
+	call .findregion
+	jr z,.done
+	push hl
+	ld de,YRW801SOUND
+	add hl,de
+	call .findregion
+	pop de
+	jr nz,.twovoices
+	call .takevoice
+.onevoice
+	call .setwave
+	call .waitload
+	call .setenvelope
+	call .keyon
+.done
+	pop ix
+	ret
+.twovoices
+	push hl
+	call .takevoice
+	pop de
+	push ix
+	call .takevoice
+	ld (.secondvoice1),ix
+	ld (.secondvoice2),ix
+	ld (.secondvoice3),ix
+	pop ix
+	push ix
+	call .setwave
+.secondvoice1=$+2
+	ld ix,0
+	call .setwave
+	call .waitload
+	pop ix
+	push ix
+	call .setenvelope
+.secondvoice2=$+2
+	ld ix,0
+	call .setenvelope
+	pop ix
+	call .keyon
+.secondvoice3=$+2
+	ld ix,0
+	call .keyon
+	pop ix
+	ret
+
+.findregion
+;hl = region list, c = note
+;out: zf=0 and hl = sound of the first region that contains the note, zf=1 if there is none
 	ld de,YRW801REGION
+.regionloop
+	ld a,(hl) ;YRW801REGION.keymin
+	cp c
+	jr c,.checkkeymax
+	jr z,.keyminmatch
+	inc a
+	ret z ;0xff ends the list
 	add hl,de
 	jr .regionloop
 .checkkeymax
 	inc hl
 	ld a,(hl)
+	dec hl
 	cp c
-	jr z,.keymaxmatch
 	jr nc,.keymaxmatch
-	ld de,YRW801REGION-1
 	add hl,de
 	jr .regionloop
 .keyminmatch
-	inc hl
+	inc a
+	ret z
 .keymaxmatch
 	inc hl
-	ld de,(mmidnotevoiceptr)
-	ld a,l
-	ld (de),a
-	inc de
-	ld a,h
-	ld (de),a
-	push hl
-	ld hl,(mmidnotevoiceptr)
-	ld de,4
-	add hl,de
-	ld (mmidnotevoiceptr),hl
-	ld hl,mmidnotevoicecount
-	inc (hl)
-	pop hl
-	ld de,YRW801SOUND
-	add hl,de
-	ld a,(mmidnotevoicecount)
-	cp 2
-	jr nc,.startvoices
-	jr .regionloop
-.startvoices
-	ld a,(mmidnotevoicecount)
-	and a
-	jp z,.done
-	ld (.count1),a
-	ld (.count2),a
-	ld (.count3),a
-	ld (.count4),a
-	xor a
-.getvoiceloop
-	push af
-	add a,a
-	add a,a
-	ld d,0
-	ld e,a
-	ld hl,mmidnotevoices
-	add hl,de
-	ld e,(hl)
 	inc hl
-	ld d,(hl)
-	inc hl
-	push de ;sound
-	push hl
+	or 1
+	ret
+
+.takevoice
+;de = sound, iy = channel
+;out: ix = voice with its note data set
+	push de
 	call mmidgetvoice
+	push ix
 	pop hl
-	ld a,ixl
-	ld (hl),a
-	inc hl
-	ld a,ixh
-	ld (hl),a
-	ld a,(ix+MMIDVOICE.active)
+	inc l
+	ld a,(hl) ;MMIDVOICE.active
 	or a
-	jr nz,$+6 ;a stolen voice stays counted
-	ld hl,mmidvoicecount
+	jr nz,.counted ;a stolen voice stays counted
 	inc (hl)
-	ld (ix+MMIDVOICE.active),1
-	ld hl,(smfplayer.tickcounter+0)
-	ld (ix+MMIDVOICE.activated+0),hl
-	ld hl,(smfplayer.tickcounter+2)
-	ld (ix+MMIDVOICE.activated+2),hl
-.channel=$+1
-	ld de,0
-	ld (ix+MMIDVOICE.channel),de
-.note=$+3
-	ld (ix+MMIDVOICE.note),0
-.velocity=$+3
-	ld (ix+MMIDVOICE.velocity),0
-	pop hl
-	ld (ix+MMIDVOICE.wave),hl
-	pop af
+	ld a,(mmidvoicecount)
 	inc a
-.count1=$+1
-	cp 0
-	jr nz,.getvoiceloop
-;the wave number, then what can be set while the OPL4 loads the wave header
-	xor a
-.setwaveloop
-	push af
-	mmid_note_voice
-	ld a,(iy+YRW801SOUND.pan)
-	ld (mmidupdatepan.wavepan),a
-	ld a,(iy+YRW801SOUND.toneattenuate)
-	ld (mmidupdatevolume.toneattenuate),a
-	ld a,(iy+YRW801SOUND.volumefactor)
-	ld (mmidupdatevolume.volumefactor),a
-	ld hl,(iy+YRW801SOUND.tone)
-	push hl
-	ld a,h
+	ld (mmidvoicecount),a
+.counted
+	ld a,l
+	add a,MMIDVOICE.channel-MMIDVOICE.active
+	ld l,a
+	ld a,iyl
+	ld (hl),a
+	inc l
+	ld a,iyh
+	ld (hl),a
+	inc l
+	pop de
+	ld (hl),e ;MMIDVOICE.wave
+	inc l
+	ld (hl),d
+	inc l
+.note=$+1
+	ld (hl),0
+	inc l
+.velocity=$+1
+	ld (hl),0
+	ret
+
+.setwave
+;ix = voice, iy = channel
+;sets the wave number, then what can be set while the OPL4 loads the wave header
+	ld hl,(ix+MMIDVOICE.wave)
+	ld c,(hl) ;YRW801SOUND.tone
+	inc hl
+	ld a,(hl)
 	and OPL4TONENUMBERBIT8
 	ld (ix+MMIDVOICE.regfnumber),a
 	ld d,a
@@ -782,76 +770,50 @@ mmidnoteon
 	add a,OPL4REGFNUMBER
 	ld e,a
 	call opl4writewave
-	pop hl
-	ld d,l
-	ld a,(ix+MMIDVOICE.number)
-	add a,OPL4REGTONENUMBER
+	ld d,c
+	ld a,e
+	sub OPL4REGFNUMBER-OPL4REGTONENUMBER
 	ld e,a
 	call opl4writewave ;starts loading the wave header
 	ld (ix+MMIDVOICE.regmisc),OPL4LFORESETBIT
-	ld hl,(ix+MMIDVOICE.channel)
-	push hl
-	pop iy
 	call mmidupdatepan
 	call mmidupdatepitch
 	ld (ix+MMIDVOICE.leveldirect),OPL4LEVELDIRECTBIT
-	call mmidupdatevolume
-	pop af
-	inc a
-.count2=$+1
-	cp 0
-	jp nz,.setwaveloop
+	jp mmidupdatevolume
+
 .waitload
 	in a,(MOON_STAT)
 	and 0x02
 	jr nz,.waitload
-;envelope, tremolo and vibrato from the sound
-	xor a
-.envelopeloop
-	push af
-	mmid_note_voice
-	ld h,(ix+MMIDVOICE.number)
-	ld a,(iy+YRW801SOUND.vibrato)
-	ld (mmidupdatevibrato.wavevibrato),a
-	ld d,(iy+YRW801SOUND.regattackdecay1)
-	ld a,OPL4REGATTACKDECAY1
-	add a,h
-	ld e,a
-	call opl4writewave
-	ld d,(iy+YRW801SOUND.regleveldecay2)
-	ld a,OPL4REGLEVELDECAY2
-	add a,h
-	ld e,a
-	call opl4writewave
-	ld d,(iy+YRW801SOUND.regreleasecorrection)
-	ld a,OPL4REGRELEASECORRECTION
-	add a,h
-	ld e,a
-	call opl4writewave
-	ld d,(iy+YRW801SOUND.regtremolo)
-	ld a,OPL4REGTREMOLO
-	add a,h
-	ld e,a
-	call opl4writewave
-	ld a,(iy+YRW801SOUND.reglfovibrato)
+	ret
+
+.setenvelope
+;ix = voice, iy = channel
+;sets the envelope, tremolo and vibrato from the sound
+	ld hl,(ix+MMIDVOICE.wave)
+	ld de,YRW801SOUND.reglfovibrato
+	add hl,de
+	ld a,(hl)
 	ld (ix+MMIDVOICE.reglfovibrato),a
-	push hl
-	ld hl,(ix+MMIDVOICE.channel)
-	push hl
-	pop iy
+	ld a,(ix+MMIDVOICE.number)
+	add a,OPL4REGATTACKDECAY1
+	ld e,a
+	ld b,4
+.envelopeloop
+	inc hl
+	ld d,(hl)
+	call opl4writewave
+	ld a,e
+	add a,OPL4REGLEVELDECAY2-OPL4REGATTACKDECAY1
+	ld e,a
+	djnz .envelopeloop
 	ld a,(iy+MMIDCHANNEL.drumchannel)
-	and a
-	call z,mmidupdatevibrato
-	pop hl
-	pop af
-	inc a
-.count3=$+1
-	cp 0
-	jr nz,.envelopeloop
-	xor a
-.keyonloop
-	push af
-	mmid_note_voice
+	or a
+	ret nz
+	jp mmidupdatevibrato
+
+.keyon
+;ix = voice
 	ld a,(ix+MMIDVOICE.regmisc)
 	and 0x1f ;clears key on, damp and LFO reset
 	or OPL4KEYONBIT
@@ -860,59 +822,51 @@ mmidnoteon
 	ld a,OPL4REGMISC
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
-	call opl4writewave
-	pop af
-	inc a
-.count4=$+1
-	cp 0
-	jr nz,.keyonloop
-.done
-	pop ix
-	ret
-
+	jp opl4writewave
 mmidupdatevibrato
-;ix = voice; the caller sets .modwheel and .wavevibrato
+;ix = voice, iy = channel
 ;depth = sound vibrato + (7 - sound vibrato)*mod wheel/128
-;uses everything except ix
-	ld hl,7
-	ld d,0
-.wavevibrato=$+1
-	ld e,0
-	push de
-	and a
-	sbc hl,de
-	ex de,hl
-.modwheel=$+1
-	ld a,0
-	and 0x7f
-	ld hl,0
-	ld c,0
-	call uintmul16by8
-	add hl,hl ;hl >>= 7, signed
-	ld l,h
-	sbc a,a
-	ld h,a
-	pop de
+;uses everything except ix, iy
+	ld hl,(ix+MMIDVOICE.wave)
+	ld de,YRW801SOUND.vibrato
 	add hl,de
-	ld a,l
+	ld a,(iy+MMIDCHANNEL.vibrato)
+	and 0x7f
+	ld b,a
+	ld a,(hl)
+	jr z,.write
+	ld c,a
+	ld a,7
+	sub c
+	ld e,a
+	ld a,b
+	ld b,c
+	ld hl,0
+	ld c,l
+	call uintmul16by8
+	add hl,hl ;h = product/128
+	ld a,h
+	add a,b
+.write
 	and OPL4VIBRATODEPTHMASK
-	ld l,a
+	ld d,a
 	ld a,(ix+MMIDVOICE.reglfovibrato)
 	and 255^OPL4VIBRATODEPTHMASK
-	or l
+	or d
 	ld (ix+MMIDVOICE.reglfovibrato),a
 	ld d,a
 	ld a,OPL4REGLFOVIBRATO
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
 	jp opl4writewave
-
 mmidupdatepan
-;ix = voice, iy = channel; the caller sets .wavepan
+;ix = voice, iy = channel
 ;pan = sound pan + channel pan (not on the drum channel), clamped to -7..7
-;uses a, de
-.wavepan=$+1
-	ld d,0
+;uses a, de, hl
+	ld hl,(ix+MMIDVOICE.wave)
+	ld de,YRW801SOUND.pan
+	add hl,de
+	ld d,(hl)
 	ld a,(iy+MMIDCHANNEL.drumchannel)
 	and a
 	jr nz,.clamp
@@ -944,286 +898,190 @@ mmidupdatepan
 	ld e,a
 	jp opl4writewave
 
+mmidupdatepitchadjust
+;ix = channel
+;pitch adjustment = coarse tuning (not on the drum channel) + fine tuning + pitch bend*bend range/8192, rounded down
+;uses a, bc, de, hl
+	ld de,0
+	ld bc,(ix+MMIDCHANNEL.pitchbend)
+	ld a,b
+	or c
+	jr z,.nobend
+	ld de,(ix+MMIDCHANNEL.pitchbendrange)
+	call intmul16
+	dup 3 ;de = dehl >> 13
+	add hl,hl
+	rl e
+	rl d
+	edup
+.nobend
+	ld hl,(ix+MMIDCHANNEL.finetuning)
+	add hl,de
+	ld a,(ix+MMIDCHANNEL.drumchannel)
+	or a
+	jr nz,.store
+	ld de,(ix+MMIDCHANNEL.coarsetuning)
+	add hl,de
+.store
+	ld (ix+MMIDCHANNEL.pitchadjust),hl
+	ret
+
 mmidupdatepitch
 ;ix = voice, iy = channel
 ;pitch in 100/128 cents = (note-60)*128*key scaling/100 (0 on the drum channel) + 60*128 + pitch offset
-; + coarse tuning (not on the drum channel) + fine tuning + pitch bend*bend range/8192
+; + the channel's pitch adjustment, clamped to 0..0x5fff
 ;uses everything except ix, iy
-	push ix
 	ld hl,(ix+MMIDVOICE.wave)
-	ld a,h
-	or l
-	jp z,.nowave
-	push hl
-	pop ix
-	ld a,(ix+YRW801SOUND.keyscaling)
-	ld hl,(ix+YRW801SOUND.pitchoffset)
-	jp .setwave
-.nowave
-	ld a,100
-	ld hl,0
-.setwave
-	ld (.keyscaling),a
-	ld (.pitchoffset),hl
-	pop ix
+	inc hl
+	inc hl
+	ld c,(hl) ;YRW801SOUND.pitchoffset
+	inc hl
+	ld b,(hl)
+	inc hl
+	ld de,60*128
 	ld a,(iy+MMIDCHANNEL.drumchannel)
-	and a
-	ld de,0
-	ld h,d
-	ld l,e
-	jp nz,.drum
-	ld l,(ix+MMIDVOICE.note)
-	and a
-	ld bc,60
-	sbc hl,bc
-	srl h
-	rr l
-	ld h,l
-	ld l,0
-	rr l ;hl = (note-60)*128
-	bit 7,h
-	jp z,.drum
-	dec de ;dehl = sign extended hl
-.drum
-.keyscaling=$+1
-	ld a,0
+	or a
+	jr nz,.scaled
+	ld d,(ix+MMIDVOICE.note)
+	srl d
+	rr e ;de = note*128, e was 0
+	ld a,(hl) ;YRW801SOUND.keyscaling
 	cp 100
-	jp z,.scaled
-;dehl = dehl*key scaling/100, rounded down
-	push de
-	pop bc
-	ex de,hl
-	push ix
-	call uintmul32by8
-	push hl,ix
-	pop hl,de
-	bit 7,b
-	jp z,.positive
-	ld a,h
-	cpl
-	ld h,a
-	ld a,l
-	cpl
-	ld l,a
-	ld a,d
-	cpl
-	ld d,a
-	ld a,e
-	cpl
-	ld e,a
-	ld c,100
-	call uintdiv32by8
-	ld a,h
-	cpl
-	ld h,a
-	ld a,l
-	cpl
-	ld l,a
-	ld a,d
-	cpl
-	ld d,a
-	ld a,e
-	cpl
-	ld e,a
-	jp .divided
-.positive
-	ld c,100
-	call uintdiv32by8
-.divided
-	pop ix
+	call nz,.scale
 .scaled
-	ld bc,60*128
+	ld hl,(iy+MMIDCHANNEL.pitchadjust)
+	add hl,de
 	add hl,bc
-	ld bc,0
-	ex de,hl
-	adc hl,bc
-	ex de,hl
-.pitchoffset=$+1
-	ld bc,0
-	add hl,bc
-	ld bc,0
-	ex de,hl
-	adc hl,bc
-	ex de,hl
-	ld a,(iy+MMIDCHANNEL.drumchannel)
-	and a
-	jp nz,.nocoarsetuning
-	ld bc,(iy+MMIDCHANNEL.coarsetuning)
-	add hl,bc
-	ld bc,0
-	ex de,hl
-	adc hl,bc
-	ex de,hl
-.nocoarsetuning
-	ld bc,(iy+MMIDCHANNEL.finetuning)
-	add hl,bc
-	ld bc,0
-	ex de,hl
-	adc hl,bc
-	ex de,hl
-	ld bc,(iy+MMIDCHANNEL.pitchbend)
-	ld a,b
-	or c
-	jp z,.clamp
-	push de
-	push hl
-	ld de,(iy+MMIDCHANNEL.pitchbendrange)
-	call intmul16
-	exx
-	ld de,0
-	ld hl,0x2000
-	exx
-	push ix,iy
-	call uintdiv32
-	pop iy,ix
-	pop de
-	add hl,de ;only hl matters from the clamp on
-	pop de
-.clamp
-	bit 7,h
-	jp nz,.negative
 	ld a,h
 	cp 0x60
-	jp c,.split
+	jr c,.split
+	rla
 	ld hl,0x5fff
-	jp .split
-.negative
+	jr nc,.split
 	ld hl,0
 .split
-	ld de,0x600
 	ld a,h
-	ld c,l
-	call uintdiv16 ;c = octave+8, hl = pitch within the octave
-	ld a,c
-	sub 8
-	add a,a
-	add a,a
-	add a,a
-	add a,a
-	ld (.octave),a
-	add hl,hl
-	ld de,mmidpitchtable
-	add hl,de
-	ld a,(hl)
-	inc hl
-	ld h,(hl)
-	ld l,a ;F-number
-	push hl
-	add hl,hl ;hl >>= 7, signed
-	ld l,h
-	sbc a,a
+	add a,mmidoctavetable%256
+	ld e,a
+	ld d,HIGH mmidoctavetable
+	ld a,(de)
+	ld c,a ;bits 4-7 = octave, bits 0-2 = high byte of the pitch within the octave
+	and 7
+	sla l
+	adc a,a
+	add a,HIGH mmidpitchtable
 	ld h,a
-	ld a,l
-	and OPL4FNUMBERHIGHMASK
-	ld d,a
-.octave=$+1
-	ld a,0
+	ld e,(hl)
+	inc l
+	ld d,(hl) ;de = F-number, 10 bits
+	ld b,e
+	sla e
+	rl d ;d = F-number bits 7-9
+	ld a,c
+	and 0xf0
 	or d
 	ld d,a
 	ld a,OPL4REGOCTAVE
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
 	call opl4writewave
-	pop hl
-	ld a,l
-	add a,a
-	and OPL4FNUMBERLOWMASK
-	ld d,a
 	ld a,(ix+MMIDVOICE.regfnumber)
 	and OPL4TONENUMBERBIT8
-	or d
+	sla b
+	or b
 	ld (ix+MMIDVOICE.regfnumber),a
 	ld d,a
-	ld a,OPL4REGFNUMBER
-	add a,(ix+MMIDVOICE.number)
+	ld a,e
+	sub OPL4REGOCTAVE-OPL4REGFNUMBER
 	ld e,a
 	jp opl4writewave
 
-mmidupdatevolume
-;ix = voice; the caller sets .toneattenuate and .volumefactor
-;attenuation = 0x7f - (0x7f - sound attenuation - the volume, expression and velocity attenuations)*volume factor/0xfe
-; - volume boost, clamped to 0..0x7e
-;uses everything except ix
-	ld d,0
-.toneattenuate=$+1
-	ld e,0
-	push ix
-	ld hl,(ix+MMIDVOICE.channel)
-	push hl
-	pop ix
-	ld l,(ix+MMIDCHANNEL.volume)
-	ld h,HIGH mmidvolumetable
-	ld a,e
-	add a,(hl)
-	ld e,a
-	ld a,d
-	adc a,0
-	ld d,a
-	ld l,(ix+MMIDCHANNEL.expression)
-	ld a,e
-	add a,(hl)
-	ld e,a
-	ld a,d
-	adc a,0
-	ld d,a
-	pop ix
-	ld l,(ix+MMIDVOICE.velocity)
-	ld a,e
-	add a,(hl)
-	ld e,a
-	ld a,d
-	adc a,0
-	ld d,a
-	ld hl,0x7f
-	and a
-	sbc hl,de
-	ld b,h ;bit 7 = sign of 0x7f - attenuation
-	bit 7,h
-	jr z,.positive
-	xor a
-	sub l
-	ld l,a
-	sbc a,a
-	sub h
-	ld h,a
-.positive
-	ex de,hl
-.volumefactor=$+1
-	ld a,0
-	ld hl,0
-	ld c,0
-	call uintmul16by8
-	ld e,a
-	ld c,0xfe
+.scale
+;a = key scaling, de = note*128
+;out: de = (note*128 - 60*128)*key scaling/100 + 60*128, rounded down
+;keeps bc
 	push bc
-	call uintdiv24by8 ;hl = |0x7f - attenuation|*volume factor/0xfe, rounded toward 0
-	pop bc
-	ex de,hl
-	ld hl,0x7f
-	bit 7,b
-	jr nz,.add
-	and a
-	sbc hl,de
-	jr .boost
-.add
+	ld hl,-60*128
 	add hl,de
-.boost
-	ld de,MMIDVOLUMEBOOST
-	and a
-	sbc hl,de
+	ld bc,0
 	bit 7,h
-	jr nz,.negative
+	jr z,$+3
+	dec bc ;bchl = sign extended hl
+	ex de,hl
+	push ix
+	call uintmul32by8
+	push hl,ix
+	pop hl,de
+	bit 7,b
+	jr z,.positive
+	call .invert
+	ld c,100
+	call uintdiv32by8
+	call .invert
+	jr .divided
+.positive
+	ld c,100
+	call uintdiv32by8
+.divided
+	pop ix
+	ld de,60*128
+	add hl,de
+	ex de,hl
+	pop bc
+	ret
+.invert
 	ld a,h
-	or a
-	jr nz,.max
+	cpl
+	ld h,a
 	ld a,l
+	cpl
+	ld l,a
+	ld a,d
+	cpl
+	ld d,a
+	ld a,e
+	cpl
+	ld e,a
+	ret
+mmidupdatevolume
+;ix = voice, iy = channel
+;attenuation = 0x7f - (0x7f - sound attenuation - the volume, expression and velocity attenuations)*volume factor/0xfe
+; - volume boost, clamped to 0..0x7e; the quotient is rounded toward 0
+;uses everything except ix, iy
+	ld hl,(ix+MMIDVOICE.wave)
+	ld de,YRW801SOUND.toneattenuate
+	add hl,de
+	ld a,(hl)
+	inc hl
+	ld e,(hl) ;YRW801SOUND.volumefactor, d is 0
+	ld h,HIGH mmidvolumetable
+	ld l,(iy+MMIDCHANNEL.volume)
+	add a,(hl)
+	jr c,.min
+	ld l,(iy+MMIDCHANNEL.expression)
+	add a,(hl)
+	jr c,.min
+	ld l,(ix+MMIDVOICE.velocity)
+	add a,(hl)
+	jr c,.min ;256 and more end at 0x7e with every volume factor from 32 up, the lowest in the table is 40
+	ld l,d
+	sub 0x7f
+	jr nc,.quiet
+	neg
+	call .scale
+	ld a,0x7f-MMIDVOLUMEBOOST
+	sub h
+	jr nc,.write
+	xor a
+	jr .write
+.quiet
+	call .scale
+	ld a,0x7f-MMIDVOLUMEBOOST
+	add a,h
 	cp 0x7f
 	jr c,.write
-.max
+.min
 	ld a,0x7e
-	jr .write
-.negative
-	xor a
 .write
 	add a,a
 	or (ix+MMIDVOICE.leveldirect)
@@ -1231,77 +1089,60 @@ mmidupdatevolume
 	ld a,OPL4REGLEVEL
 	add a,(ix+MMIDVOICE.number)
 	ld e,a
-	call opl4writewave
 	ld (ix+MMIDVOICE.leveldirect),0
-	ret
+	jp opl4writewave
 
+.scale
+;a = 0..0x80, de = volume factor, l = 0
+;out: h = a*volume factor/0xfe
+	ld h,a
+	dup 8
+	add hl,hl
+	jr nc,$+3
+	add hl,de
+	edup
+;hl/0xfe = h + (2*h + l)/0xfe, and 2*h + l is below 3*0xfe
+	ld a,h
+	add a,a
+	add a,l
+	jr c,.over
+	cp 0xfe
+	ret c
+	inc h
+	ret
+.over
+	inc h
+	cp 0xfc ;the sum less 0x100, so 2*0xfe is 0xfc here
+	ret c
+	inc h
+	ret
 mmidgetvoice
 ;out: ix = the free voice that started first, or else the sounding voice that started first, keyed off
-;uses everything
-	ld hl,0
-	ld (mmidfreevoice),hl ;none yet
-	ld ix,mmidvoices
-	ld (mmidoldestvoice),ix
-	ld bc,OPL4MAXWAVECHANNELS
-.loop
-	ld a,(ix+MMIDVOICE.active)
-	and a
-	jr z,.free
-	ld iy,(mmidoldestvoice)
-	and a
-	ld l,(ix+MMIDVOICE.activated+0)
-	ld h,(ix+MMIDVOICE.activated+1)
-	ld e,(iy+MMIDVOICE.activated+0)
-	ld d,(iy+MMIDVOICE.activated+1)
-	sbc hl,de
-	ld l,(ix+MMIDVOICE.activated+2)
-	ld h,(ix+MMIDVOICE.activated+3)
-	ld e,(iy+MMIDVOICE.activated+2)
-	ld d,(iy+MMIDVOICE.activated+3)
-	sbc hl,de
-	jr nc,.next
-	ld (mmidoldestvoice),ix
-	jp .next
-.free
-	ld hl,(mmidfreevoice)
-	ld a,h
-	or l
-	jr z,.takefree
-	push hl
-	pop iy
-	and a
-	ld l,(ix+MMIDVOICE.activated+0)
-	ld h,(ix+MMIDVOICE.activated+1)
-	ld e,(iy+MMIDVOICE.activated+0)
-	ld d,(iy+MMIDVOICE.activated+1)
-	sbc hl,de
-	ld l,(ix+MMIDVOICE.activated+2)
-	ld h,(ix+MMIDVOICE.activated+3)
-	ld e,(iy+MMIDVOICE.activated+2)
-	ld d,(iy+MMIDVOICE.activated+3)
-	sbc hl,de
-	jr nc,.next
-.takefree
-	ld (mmidfreevoice),ix
-.next
-	ld de,MMIDVOICE
-	add ix,de
-	dec c
-	jp nz,.loop
-	ld hl,(mmidfreevoice)
-	ld a,h
-	or l
+;the voice gets the current tick as its start and moves to its place in mmidvoiceorder
+;uses a, bc, de, hl
+	ld de,mmidvoiceorder
+	ld a,(mmidvoicecount)
+	cp OPL4MAXWAVECHANNELS
 	jr z,.steal
+.findloop ;a voice is free, so this ends
+	ld a,(de)
+	inc e
+	mmid_voice_pointer
+	inc l
+	ld a,(hl) ;MMIDVOICE.active
+	or a
+	jr nz,.findloop
+	dec l
 	push hl
 	pop ix
-	ret
+	jr .move
 .steal
-	ld ix,(mmidoldestvoice)
-	xor a
-	ld (ix+MMIDVOICE.activated+0),a
-	ld (ix+MMIDVOICE.activated+1),a
-	ld (ix+MMIDVOICE.activated+2),a
-	ld (ix+MMIDVOICE.activated+3),a
+	ld a,(de)
+	inc e
+	push de
+	mmid_voice_pointer
+	push hl
+	pop ix
 	ld a,(ix+MMIDVOICE.regmisc)
 	and 255^OPL4KEYONBIT
 	ld (ix+MMIDVOICE.regmisc),a
@@ -1309,4 +1150,69 @@ mmidgetvoice
 	ld a,(ix+MMIDVOICE.number)
 	add a,OPL4REGMISC
 	ld e,a
-	jp opl4writewave
+	call opl4writewave
+	pop de
+.move
+;de = the place after the voice's: close the gap, the last place becomes free
+	ld h,d
+	ld l,e
+	dec e
+	ld c,e
+	ld a,(mmidvoiceorder+OPL4MAXWAVECHANNELS)%256
+	sub l
+	jr z,.last
+	push bc
+	ld c,a
+	ld b,0
+	ldir
+	pop bc
+.last
+;b = first place of the voices that started in this tick, they stay in number order
+	ld hl,(smfplayer.tickcounter+2)
+	ld (ix+MMIDVOICE.activated+2),hl
+	push de
+	ld de,(mmidordertick+2)
+	ld (mmidordertick+2),hl
+	or a
+	sbc hl,de
+	ld a,h
+	or l
+	ld hl,(smfplayer.tickcounter+0)
+	ld (ix+MMIDVOICE.activated+0),hl
+	ld de,(mmidordertick+0)
+	ld (mmidordertick+0),hl
+	jr nz,.newtick
+	sbc hl,de
+	jr nz,.newtick
+	ld a,(mmidorderfirst)
+	ld b,a
+	ld a,c
+	cp b
+	jr nc,.sametick ;the voice was one of them already
+	dec b
+	jr .sametick
+.newtick
+	ld b,(mmidvoiceorder+OPL4MAXWAVECHANNELS-1)%256
+.sametick
+	pop de
+	ld a,b
+	ld (mmidorderfirst),a
+	ld c,(ix+MMIDVOICE.number)
+.insertloop
+	ld a,e
+	cp b
+	jr z,.insert
+	dec e
+	ld a,(de)
+	cp c
+	jr c,.insertafter
+	inc e
+	ld (de),a
+	dec e
+	jr .insertloop
+.insertafter
+	inc e
+.insert
+	ld a,c
+	ld (de),a
+	ret

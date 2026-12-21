@@ -183,18 +183,18 @@ end
 	savebin "moonmid.bin",begin,end-begin
 
 	org tempmemorystart
-mmidfreevoice ds 2
-mmidoldestvoice ds 2
 smfplayer SMFPLAYER
-mmidnotevoicecount ds 1
-mmidnotevoices ds 2*4 ;sound pointer and voice pointer of up to two voices
-mmidnotevoiceptr ds 2
 mmidchannels ds MMIDCHANNELSIZE*MMIDCHANNELCOUNT
-mmidvoices ds MMIDVOICE*OPL4MAXWAVECHANNELS
 	align 256
-mmidchanneltable ds MMIDCHANNELCOUNT*2 ;mmid_channel_pointer reads it with h = its high byte
+mmidvoices ds MMIDVOICE*OPL4MAXWAVECHANNELS ;mmid_voice_pointer needs the page start
+mmidvoiceorder ds OPL4MAXWAVECHANNELS ;voice numbers by start tick, then by number: the first free one is taken next
+	assert mmidvoiceorder/256 == (mmidvoiceorder+OPL4MAXWAVECHANNELS)/256 ;mmidgetvoice walks it with the low byte
+mmidorderfirst ds 1 ;low byte of the first place in mmidvoiceorder with a voice that started at mmidordertick
+mmidordertick ds 4 ;tick of the last voice start
 smfinfo SMFINFO
 titlestr ds TITLELENGTH+1
+	align 256
+mmidchanneltable ds MMIDCHANNELCOUNT*2 ;mmid_channel_pointer reads it with h = its high byte
 mmidvoicecount ds 1 ;voices with MMIDVOICE.active set, kept by mmidnoteon and mmidnoteoff
 midui MIDUI
 tempmemoryend

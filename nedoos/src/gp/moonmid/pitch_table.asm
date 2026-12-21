@@ -221,3 +221,13 @@ mmidvolumetable
 	db 9,  9,  8,  8,  7,  7,  6,  6
 	db 6,  5,  5,  4,  4,  4,  3,  3
 	db 2,  2,  2,  1,  1,  0,  0,  0
+
+;for the high byte of a pitch, 0-0x5f: bits 4-7 = octave register bits (octave - 8), bits 0-2 = high byte of pitch % 0x600
+mmidoctavetable
+.pitch = 0
+	dup 0x60
+	db (((.pitch/6)^8)<<4)|(.pitch%6)
+.pitch = .pitch+1
+	edup
+	assert mmidoctavetable/256 == ($-1)/256 ;mmidupdatepitch adds to the low byte
+	assert mmidpitchtable%256 == 0

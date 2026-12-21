@@ -33,43 +33,6 @@ intmul16
 	jr nz,.loop
 	ret
 
-uintdiv16
-;ac = dividend
-;de = divisor
-;out: ac = quotient, hl = remainder
-;uses b
-	ld hl,0
-	ld b,16
-.loop
-	sll c
-	rla
-	adc hl,hl
-	sbc hl,de
-	jr nc,$+4
-	add hl,de
-	dec c
-	djnz .loop
-	ret
-
-uintdiv24by8
-;ehl = dividend
-;c = divisor
-;out: ehl = quotient, a = remainder
-;uses b
-	xor a
-	ld b,24
-.loop
-	add hl,hl
-	rl e
-	rla
-	jr c,$+5 ;the remainder went over 255, so it is over the divisor too
-	cp c
-	jr c,$+4
-	sub c
-	inc l
-	djnz .loop
-	ret
-
 uintdiv32by8
 ;dehl = dividend
 ;c = divisor, at most 128 (the remainder is shifted in a)
