@@ -1,17 +1,21 @@
-RADIXSORT_HISTOGRAM = 0xc000
+RADIXSORT_HISTOGRAM = 0xc000 ;256 low bytes, then 256 high bytes
 RADIXSORT_WORKBUFFER = RADIXSORT_HISTOGRAM + 512
+	assert RADIXSORT_HISTOGRAM%256 == 0 ;indexed by the low address byte
+	assert RADIXSORT_WORKBUFFER%2 == 0 ;the shuffle loop steps the low address byte only
 
 radixsort
 ;a = key size in bytes
-;ix = array of dwords, each element is an offset to n-th byte of the key
+;ix = array of words, each element is an offset to n-th byte of the key, less than 256
 ;hl = items ptr (input)
 ;de = item size
 ;bc = num items
 ;iy = sorted items ptr (output)
+;out: de = end of the sorted items
 	push iy
 	push ix
-	push af
+	ld (.keysize),a
 	ld (.itemsize),de
+	ld (.itemcount),bc
 ;adjust data for djnz+dec_c loop
 	ld a,c
 	dec bc
@@ -31,18 +35,14 @@ radixsort
 	dec c
 	jr nz,.fillptrsloop
 	ld (.dstbuf),ix
+	pop ix
 ;main loop iterating through the key
-	pop bc
-	pop hl
 .keysizeloop
-	ld e,(hl)
-	inc hl
-	ld d,(hl)
-	inc hl
-	ld (.keyoffset),de
-	ld (.keyoffset1),de
-	push bc
-	push hl
+	ld a,(ix)
+	inc ix
+	inc ix
+	ld (.keyoffset),a
+	ld (.keyoffset1),a
 ;clear histogram
 	ld hl,RADIXSORT_HISTOGRAM
 	ld de,RADIXSORT_HISTOGRAM+1
@@ -50,69 +50,91 @@ radixsort
 	ld (hl),0
 	ldir
 ;fill histogram
-.srcbuf=$+2
-	ld ix,0
+.srcbuf=$+1
+	ld hl,0
 .numitems=$+1
 	ld bc,0
 .buildhistogramloop
-	ld hl,(ix)
-	inc ix
-	inc ix
-.keyoffset=$+1
-	ld de,0
-	add hl,de
-	ld e,(hl)
-	ld d,0
-	ld hl,RADIXSORT_HISTOGRAM
-	add hl,de
-	add hl,de
-	inc (hl)
-	jr nz,$+4
+	ld a,(hl)
 	inc hl
+.keyoffset=$+1
+	add a,0
+	ld e,a
+	ld a,(hl)
+	inc hl
+	adc a,0
+	ld d,a
+	ld a,(de)
+	ld e,a
+	ld d,RADIXSORT_HISTOGRAM/256
+	ex de,hl
 	inc (hl)
+	jr nz,.nocarry
+	inc h
+	inc (hl)
+.nocarry
+	ex de,hl
 	djnz .buildhistogramloop
 	dec c
 	jr nz,.buildhistogramloop
+;the order doesn't change if all items have the same key byte as the last one
+	ld d,RADIXSORT_HISTOGRAM/256
+	ld e,a
+.itemcount=$+1
+	ld hl,0
+	ld a,(de)
+	cp l
+	jr nz,.sortitems
+	inc d
+	ld a,(de)
+	cp h
+	jr z,.nextkeybyte
+.sortitems
 ;histogram prefix sum
-	ld ix,RADIXSORT_HISTOGRAM
 .dstbuf=$+1
-	ld hl,0
-	ld b,0
-.prefixsumloop
-	ld de,(ix)
-	ld (ix),hl
-	add hl,de
-	add hl,de
-	inc ix
-	inc ix
-	djnz .prefixsumloop
-;shuffle pointers
-	ld ix,(.srcbuf)
-	ld iy,(.numitems)
-.copypointersloop
-	ld bc,(ix)
-	inc ix
-	inc ix
-.keyoffset1=$+1
-	ld hl,0
-	add hl,bc
-	ld e,(hl)
-	ld d,0
+	ld bc,0
 	ld hl,RADIXSORT_HISTOGRAM
-	add hl,de
-	add hl,de
+.prefixsumloop
+	ld e,(hl)
+	ld (hl),c
+	inc h
+	ld d,(hl)
+	ld (hl),b
+	dec h
+	ex de,hl
+	add hl,hl
+	add hl,bc
+	ld bc,hl
+	ex de,hl
+	inc l
+	jr nz,.prefixsumloop
+;shuffle pointers
+	ld iy,(.numitems)
+	ld hl,(.srcbuf)
+.copypointersloop
 	ld e,(hl)
 	inc hl
 	ld d,(hl)
-	ex de,hl
-	ld (hl),c
 	inc hl
+	push hl
+.keyoffset1=$+1
+	ld hl,0
+	add hl,de
+	ld l,(hl)
+	ld h,RADIXSORT_HISTOGRAM/256
+	ld c,(hl)
+	inc h
+	ld b,(hl)
+	ld a,e
+	ld (bc),a
+	inc c
+	ld a,d
+	ld (bc),a
+	inc bc
 	ld (hl),b
-	inc hl
-	ex de,hl
-	ld (hl),d
-	dec hl
-	ld (hl),e
+	dec h
+	ld (hl),c
+	pop hl
 	dec iyh
 	jr nz,.copypointersloop
 	dec iyl
@@ -122,21 +144,27 @@ radixsort
 	ld de,(.dstbuf)
 	ld (.srcbuf),de
 	ld (.dstbuf),hl
-	pop hl
-	pop bc
-	dec b
+.nextkeybyte
+.keysize=$+1
+	ld a,0
+	dec a
+	ld (.keysize),a
 	jp nz,.keysizeloop
 ;move sorted items to destination buffer
-	ld iy,(.numitems)	
-	ld ix,de
+	ld iy,(.numitems)
+	ld hl,(.srcbuf)
 	pop de
 .copyitemsloop
-	ld hl,(ix)
-	inc ix
-	inc ix
+	ld c,(hl)
+	inc hl
+	ld b,(hl)
+	inc hl
+	push hl
+	ld hl,bc
 .itemsize=$+1
 	ld bc,0
 	ldir
+	pop hl
 	dec iyh
 	jr nz,.copyitemsloop
 	dec iyl

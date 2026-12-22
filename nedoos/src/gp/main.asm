@@ -11,7 +11,16 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_FILE_COUNT = 152
+BROWSER_PANEL_FILE_COUNT = 128 ;the panel is a window into the paged file list if the folder has more files
+BROWSER_WINDOW_STEP = BROWSER_PANEL_FILE_COUNT/2 ;the window moves by half of the panel
+BROWSER_PAGE_FILE_COUNT = 0x4000/FILE_DATA_SIZE
+BROWSER_MAX_FILE_COUNT = 2048
+BROWSER_MAX_PAGES = (BROWSER_MAX_FILE_COUNT+BROWSER_PAGE_FILE_COUNT-1)/BROWSER_PAGE_FILE_COUNT
+	;to free up main memory reduce BROWSER_PANEL_FILE_COUNT to 64 (saves 3.3 KB) and follow the asserts
+	assert BROWSER_WINDOW_STEP == 64 ;getbrowserwindowstart multiplies by 64, for step 32 add one more 'srl d : rr e' there and update this assert
+	assert BROWSER_PANEL_FILE_COUNT >= BROWSER_WINDOW_STEP+FILE_LINE_COUNT ;a full screen must fit after the window moves, use a smaller step otherwise
+	assert BROWSER_PAGE_FILE_COUNT*FILE_DATA_SIZE == 0x3ffc ;full pages are detected by address+4, the merge needs a byte after the last file
+	assert BROWSER_MAX_FILE_COUNT%256 == 0 ;createfileslist checks the high byte
 PLAYLIST_FILE_COUNT = 40
 FILE_LINE_COUNT = 22
 FILES_WINDOW_X = 0
@@ -133,7 +142,10 @@ startplayer
 	call startup ;ends by loading the players
 	jp nz,printerrorandexit
 ;	YIELDGETKEYLOOP
+	call unloadplayers ;only the extension map is needed until a song is played
 ;init panels	
+	xor a
+	ld (browserpagecount),a
 	ld ix,browserpanel
 	call clearpanel
 	ld ix,playlistpanel
@@ -198,8 +210,8 @@ processcommandline
 	ld a,(de)
 	or a
 	call nz,findfile
-	ld (browserpanel.currentfileindex),a
 	push af
+	call selectbrowserfile
 	call drawui
 	pop af
 	call c,startplaying
@@ -274,9 +286,7 @@ playnokeypressed
 	jr gotcommandline
 
 gotop	ld ix,(currentpaneladdr)
-	xor a
-	ld (ix+PANEL.currentfileindex),a
-	ld (ix+PANEL.firstfiletoshow),a
+	call setfirstfileindex
 	jp drawcurrentpanelfilelist
 
 markplaylistdirty
@@ -294,24 +304,23 @@ setnextfileindexandwrap
 	ld ix,(currentpaneladdr)
 	call setnextfileindex
 	ret c
-	ld (ix+PANEL.currentfileindex),0
-	ld (ix+PANEL.firstfiletoshow),0
-	ret
+	call setfirstfileindex
+	ld a,ixl
+	cp browserpanel%256
+	ret nz
+;skip drives and folders, they are sorted before all files
+	ld bc,(browserfoldercount)
+.skiploop
+	ld a,b
+	or c
+	ret z
+	call setnextfileindex
+	dec bc
+	jr .skiploop
 
 playnextfile
 	call setnextfileindexandwrap
-	jp c,startplaying
-	ld hl,(currentpaneladdr)
-	ld de,PANEL.fileslist+FILE_ATTRIB_OFFSET
-	add hl,de
-	ld e,FILE_DATA_SIZE
-.wraploop
-	ld a,(hl)
-	or a
-	jp m,startplaying
-	add hl,de
-	inc (ix+PANEL.currentfileindex)
-	jr .wraploop
+	jp startplaying
 
 switchpanels
 	ld a,(browserpanel.isinactive)
@@ -695,14 +704,17 @@ createfilelistandchangesel
 	call createfileslist
 	pop de
 	call findfile
+	call selectbrowserfile
+	jp drawbrowserwindow
+
+selectbrowserfile
+;a = file index in the panel
+;the list must be at the top of the panel, as createfileslist and findfile leave it
 	ld (browserpanel.currentfileindex),a
 	sub FILE_LINE_COUNT-1
-	jp c,drawbrowserwindow
-	ld hl,browserpanel.firstfiletoshow
-	cp (hl)
-	jp c,drawbrowserwindow
-	ld (hl),a
-	jp drawbrowserwindow
+	ret c
+	ld (browserpanel.firstfiletoshow),a
+	ret
 
 changetofolder
 	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
@@ -736,10 +748,12 @@ stopplaying
 
 setnextfileindex
 ;ix = current panel
-;out: cf=0 if at the end of file list, c1=1 otherwise
+;out: cf=0 if at the end of file list, cf=1 otherwise
+;keeps bc
 	ld a,(ix+PANEL.currentfileindex)
 	inc a
 	cp (ix+PANEL.filecount)
+	call nc,movebrowserwindowdown
 	ret nc
 	ld (ix+PANEL.currentfileindex),a
 	sub FILE_LINE_COUNT-1
@@ -771,8 +785,10 @@ gonextfile
 
 setprevfileindex
 ;ix = current panel
+;keeps bc
 	ld a,(ix+PANEL.currentfileindex)
 	or a
+	call z,movebrowserwindowup
 	ret z
 	dec a
 	ld (ix+PANEL.currentfileindex),a
@@ -780,6 +796,20 @@ setprevfileindex
 	ret nc
 	ld (ix+PANEL.firstfiletoshow),a
 	ret
+
+setfirstfileindex
+;ix = current panel
+	xor a
+	ld (ix+PANEL.currentfileindex),a
+	ld (ix+PANEL.firstfiletoshow),a
+	ld a,ixl
+	cp browserpanel%256
+	ret nz
+	ld a,(browserwindow)
+	or a
+	ret z
+	xor a
+	jp setbrowserwindow
 
 goprevfile
 	ld ix,(currentpaneladdr)
@@ -862,8 +892,8 @@ setcurrentfolder
 	ret
 
 findfile
-;de = file name
-;out: a = file index, cf=1 if file was found
+;de = file name, must not be in a panel entry that is refilled before the name is found
+;out: a = file index in the panel, cf=1 if file was found
 	ld a,(browserpanel.filecount)
 	or a
 	ret z
@@ -885,6 +915,21 @@ findfile
 	ret z
 	inc c
 	djnz .searchloop
+;continue in the next window if there is one
+	push de
+	call hasfilesafterwindow
+	jr nc,.notfound
+	inc a
+	call showbrowserwindow
+	pop de
+	jr findfile
+.notfound
+	or a
+	jr z,.firstwindow
+	xor a
+	call showbrowserwindow
+.firstwindow
+	pop de
 	xor a
 	ret
 
@@ -1207,6 +1252,7 @@ getfiledataoffset
 ;out: hl = index * FILE_DATA_SIZE
 	ld l,a
 	ld h,0
+.hlindex
 	ld de,hl
 	add hl,hl
 	add hl,hl
@@ -1244,6 +1290,10 @@ printfilesinfos
 ;d = top coord
 ;b = line count
 ;c = first file index
+browserwindowmoved=$+1
+	ld a,0
+	or a
+	call nz,refreshbrowserpanel
 	ld a,(ix+PANEL.currentfileindex)
 	or (ix+PANEL.isinactive)
 	ld (currentfileindex),a
@@ -1595,6 +1645,8 @@ playlistfilename
 	db "playlist.gpl",0
 playerloaderrorstr
 	db "Unable to load the player!",0
+toomanyfilesstr
+	db "Too many files in the folder!",0
 chdirfailedstr
 	db "Unable to change directory!",0
 playliststr
@@ -1957,13 +2009,460 @@ setsharedpages
 	SETPGC000
 	ret
 
+restoreplayerpages
+;maps the active player and the shared pages after the paged file list was used
+	ld a,(activeplayerid)
+	inc a
+	jr z,setsharedpages
+	dec a
+	call getplayerpageaddr
+	ld a,(hl)
+	SETPG4000
+	jr setsharedpages
+
+getbrowserwindowstart
+;a = window number
+;out: de = its first file, cf=0
+;keeps a, bc, hl
+	ld d,a
+	ld e,0
+	srl d
+	rr e
+	srl d
+	rr e
+	ret
+
+hasfilesafterwindow
+;out: cf=1 if there are more files after the end of the panel, a = browserwindow
+;keeps bc
+	ld a,(browserwindow)
+	call getbrowserwindowstart
+	ld hl,(browserfilecount)
+	sbc hl,de
+	ld de,-(BROWSER_PANEL_FILE_COUNT+1)
+	add hl,de
+	ret
+
+movebrowserwindowdown
+;ix = current panel, its last file is selected
+;out: cf=1 and a = index of the next file if the window was moved, cf=0 if there are no more files
+;keeps bc
+	ld a,ixl
+	xor browserpanel%256
+	ret nz
+	call hasfilesafterwindow
+	ret nc
+	inc a
+	call setbrowserwindow
+	ld a,(ix+PANEL.firstfiletoshow)
+	sub BROWSER_WINDOW_STEP
+	ld (ix+PANEL.firstfiletoshow),a
+	ld a,BROWSER_PANEL_FILE_COUNT-BROWSER_WINDOW_STEP
+	scf
+	ret
+
+movebrowserwindowup
+;ix = current panel, its first file is selected
+;out: zf=0 and a = index of the same file if the window was moved, zf=1 if there are no more files
+;keeps bc
+	ld a,ixl
+	xor browserpanel%256
+	jr nz,.nofiles
+	ld a,(browserwindow)
+	or a
+	ret z
+	dec a
+	call setbrowserwindow
+	ld a,BROWSER_WINDOW_STEP
+	ld (ix+PANEL.firstfiletoshow),a
+	or a
+	ret
+.nofiles
+	xor a
+	ret
+
+setbrowserwindow
+;a = window number
+;the panel is refilled before it is drawn, so this can be called while the player is still active
+;keeps bc
+	ld (browserwindow),a
+	call getbrowserwindowstart
+	ld hl,(browserfilecount)
+	sbc hl,de
+	ld de,-BROWSER_PANEL_FILE_COUNT
+	add hl,de
+	ld a,BROWSER_PANEL_FILE_COUNT
+	jr c,.setcount
+	add a,l
+.setcount
+	ld (browserpanel.filecount),a
+	ld a,255
+	ld (browserwindowmoved),a
+	ret
+
+showbrowserwindow
+;a = window number
+	call setbrowserwindow
+refreshbrowserpanel
+;keeps bc, de, ix
+	push ix
+	push de
+	push bc
+	call fillbrowserpanel
+	call restoreplayerpages
+	pop bc
+	pop de
+	pop ix
+	ret
+
+fillbrowserpanel
+;copies the files of the current window from the list to the panel
+	xor a
+	ld (browserwindowmoved),a
+	ld a,(browserwindow)
+	call getbrowserwindowstart
+	ex de,hl
+	ld ix,browserpages-1
+	ld de,-BROWSER_PAGE_FILE_COUNT
+.findpageloop
+	inc ix
+	add hl,de
+	jr c,.findpageloop
+	sbc hl,de
+	call getfiledataoffset.hlindex
+	set 6,h ;+0x4000
+	ld de,browserpanel.fileslist
+	ld a,(browserpanel.filecount)
+	ld b,a
+.pageloop
+	push bc
+	ld a,(ix)
+	inc ix
+	SETPG4000
+	pop bc
+.copyloop
+	push bc
+	ld bc,FILE_DATA_SIZE
+	ldir
+	pop bc
+	dec b
+	jr z,finishbrowserpanel
+	ld a,l
+	add a,4
+	ld a,h
+	adc a,0
+	jp p,.copyloop
+	ld hl,0x4000
+	jr .pageloop
+
+finishbrowserpanel
+;remove '*' padding restoring SFN to original null-terminated string form
+	ld a,(browserpanel.filecount)
+	ld b,a
+	ld hl,browserpanel.fileslist+FILE_NAME_OFFSET
+.removepaddingnextfile
+	ld de,hl
+	push hl
+.removepaddingloop
+	ld a,(hl)
+	inc hl
+	cp '*'
+	jr z,.removepaddingloop
+	ld (de),a
+	inc de
+	or a
+	jr nz,.removepaddingloop
+	pop hl
+	ld de,FILE_DATA_SIZE
+	add hl,de
+	djnz .removepaddingnextfile
+;store player ids after sorting so that they don't affect the sort order
+	ld ix,browserpanel
+	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
+	jp setplayerids
+
+newbrowserpage
+;adds a page to the file list
+;out: zf=1 and a = page if succeeded, zf=0 otherwise
+	OS_NEWPAGE
+	or a
+	ret nz
+	ld hl,browserpagecount
+	ld c,(hl)
+	inc (hl)
+	inc hl
+	ld b,a
+	add hl,bc
+	ld (hl),e
+	xor a
+	ld a,e
+	ret
+
+freelastbrowserpage
+	ld hl,browserpagecount
+	ld e,(hl)
+	dec (hl)
+	ld d,0
+	add hl,de
+	ld e,(hl)
+	OS_DELPAGE
+	ret
+
+freebrowserpages
+	ld a,(browserpagecount)
+	or a
+	ret z
+	call freelastbrowserpage
+	jr freebrowserpages
+
+limitbrowserlist
+;ends the list at its last full page
+	ld a,(browserpagecount)
+	ld b,a
+	ld hl,0
+	ld de,BROWSER_PAGE_FILE_COUNT
+.pageloop
+	add hl,de
+	djnz .pageloop
+	ld (browserfilecount),hl
+	ld a,1
+	ld (createfileslist.listcut),a
+	ret
+
+sortbrowserpage
+;sorts the files at 0x8000 into a new page
+;out: zf=1 if succeeded, zf=0 if there is no memory
+	call newbrowserpage
+	ret nz
+	SETPG4000
+.filecount=$+1
+	ld bc,0
+	ld iy,0x4000
+	call sortfiles
+	ld hl,0
+	ld (.filecount),hl
+	xor a
+	ld (de),a ;end marker for the merge
+	ret
+
+sortfiles
+;bc = number of files at 0x8000
+;iy = output
+;out: de = end of output
+	ld a,12
+	ld ix,fileextsortkeyoffsets
+	ld hl,0x8000
+	ld de,FILE_DATA_SIZE
+	jp radixsort
+
+	struct MERGESOURCE
+key ds 12 ;in the order of significance
+page ds 1 ;makes the comparison of two keys always end
+recordaddr ds 2
+padding ds 1
+	ends
+	assert MERGESOURCE == 16 ;addmergesource masks the low byte of the address
+
+MERGE_SOURCES = 0xc000
+MERGE_ORDER_END = MERGE_SOURCES+256 ;low address bytes of the sources sorted by key, the first one is at .order
+
+mergebrowserpages
+;merges sorted pages into new ones, one source and one output page are mapped at 0x4000 and 0x8000
+	ld a,(browserpagecount)
+	ld (.sourcecount),a
+	call newbrowserpage
+	jr z,.hasmemory
+;no memory for the output, only the first page is left
+.freepagesloop
+	call freelastbrowserpage
+	ld a,(browserpagecount)
+	dec a
+	jr nz,.freepagesloop
+	jp limitbrowserlist
+.hasmemory
+	ld (.outputpage),a
+	SETPG8000
+	xor a
+	ld (.ordercount),a
+	ld hl,MERGE_ORDER_END
+	ld (.order),hl
+	ld hl,browserpages
+	ld de,MERGE_SOURCES+MERGESOURCE.page
+.sourcecount=$+1
+	ld b,0
+.addsourceloop
+	push bc
+	push de
+	ld a,(hl)
+	inc hl
+	push hl
+	ld (de),a
+	SETPG4000
+	inc e
+	xor a
+	ld (de),a
+	inc e
+	ld a,0x40
+	ld (de),a
+	ld hl,.ordercount
+	inc (hl)
+	ld hl,(.order)
+	dec hl
+	ld (.order),hl
+	ld a,e
+	and 0xf0
+	ld (hl),a
+	ld e,a
+	ld hl,0x4000
+	call .updateorder
+	pop hl
+	pop de
+	ld a,e
+	add a,MERGESOURCE
+	ld e,a
+	pop bc
+	djnz .addsourceloop
+;the list now consists of the output pages
+.outputpage=$+1
+	ld a,0
+	ld (browserpages),a
+	ld a,1
+	ld (browserpagecount),a
+	ld hl,0x8000
+	ld (.outputaddr),hl
+.mergeloop
+	ld hl,(.order)
+	ld a,(hl)
+	add a,MERGESOURCE.page
+	ld l,a
+	ld a,(hl)
+	SETPG4000
+	inc l
+	ld e,(hl)
+	inc l
+	ld d,(hl)
+	push hl
+	ex de,hl
+.outputaddr=$+1
+	ld de,0
+;start a new output page if this one is full
+	ld a,e
+	add a,4
+	ld a,d
+	adc a,0
+	cp 0xc0
+	jr c,.copyfile
+	push hl
+	call newbrowserpage
+	pop hl
+	jr nz,.nomemory
+	SETPG8000
+	ld de,0x8000
+.copyfile
+	ld bc,FILE_DATA_SIZE
+	ldir
+	ld (.outputaddr),de
+	ld a,(hl)
+	ex de,hl
+	pop hl
+	or a
+	jr z,.sourceended
+	ld (hl),d
+	dec l
+	ld (hl),e
+	ld a,l
+	and 0xf0
+	ex de,hl
+	ld d,MERGE_SOURCES/256
+	ld e,a
+	call .updateorder
+	jr .mergeloop
+.sourceended
+	call .freesource
+	jr nz,.mergeloop
+	ret
+.nomemory
+	pop hl
+.freesourcesloop
+	call .freesource
+	jr nz,.freesourcesloop
+	jp limitbrowserlist
+
+.freesource
+;frees the page of the first source and removes it from the order
+;out: zf=1 if it was the last one
+	ld hl,(.order)
+	ld a,(hl)
+	inc l
+	ld (.order),hl
+	add a,MERGESOURCE.page
+	ld l,a
+	ld h,MERGE_SOURCES/256
+	ld e,(hl)
+	OS_DELPAGE
+	ld hl,.ordercount
+	dec (hl)
+	ret
+
+.updateorder
+;hl = current file of the first source, its page is mapped
+;de = the source
+;loads the key and moves the source to its place in the order
+	ld bc,FILE_ATTRIB_OFFSET
+	add hl,bc
+	ldi
+	ld bc,FILE_NAME_OFFSET+9-FILE_ATTRIB_OFFSET-1
+	add hl,bc
+	ldi
+	ldi
+	ldi
+	ld bc,-12
+	add hl,bc
+	ld bc,8
+	ldir
+.order=$+1
+	ld hl,0
+.ordercount=$+1
+	ld b,0
+	jr .nextsource
+.orderloop
+	ld e,(hl)
+	inc l
+	ld c,(hl)
+	push hl
+	ld l,c
+	ld d,h
+.compareloop
+	ld a,(de)
+	cp (hl)
+	jr nz,.compared
+	inc e
+	inc l
+	jr .compareloop
+.compared
+	pop hl
+	ret c
+	ld a,e
+	and 0xf0
+	ld (hl),a
+	dec l
+	ld (hl),c
+	inc l
+.nextsource
+	djnz .orderloop
+	ret
+
 createfileslist
+	call freebrowserpages
 	ld de,emptystr
 	OS_OPENDIR
 	call setsharedpages
-	xor a
-	ld (browserpanel.currentfileindex),a
-	ld (browserpanel.firstfiletoshow),a
+	ld ix,browserpanel
+	call clearpanel ;out: a = 0
+	ld (browserwindow),a
+	ld (browserwindowmoved),a
+	ld (.listcut),a
+	ld bc,0
 	ld hl,currentfolder+2
 	cp (hl)
 	ld hl,0x8000
@@ -1973,11 +2472,12 @@ createfileslist
 	ld bc,drivedataend-drivedata
 	ldir
 	ex de,hl
-	ld a,(drivedataend-drivedata)/FILE_DATA_SIZE
+	ld bc,(drivedataend-drivedata)/FILE_DATA_SIZE
 .startloop
-	ld (browserpanel.filecount),a
-.fileenumloop
 	ld (.filedataaddr),hl
+	ld (browserfilecount),bc
+	ld (browserfoldercount),bc
+	ld (sortbrowserpage.filecount),bc
 .skiptonextfile
 	ld de,filinfo
 	OS_READDIR
@@ -2001,6 +2501,19 @@ createfileslist
 	jr nz,.skiptonextfile
 ;we've got either a playable file or a folder
 .foundfileordir
+	ld a,(browserfilecount+1)
+	cp BROWSER_MAX_FILE_COUNT/256
+	jp nc,.cutlist
+;sort the files into a page if there is no space for another one
+	ld hl,(.filedataaddr)
+	ld de,-(0x8000+BROWSER_PAGE_FILE_COUNT*FILE_DATA_SIZE)
+	add hl,de
+	jr nc,.hasspace
+	call sortbrowserpage
+	jp nz,.cutlist
+	ld hl,0x8000
+	ld (.filedataaddr),hl
+.hasspace
 .filedataaddr=$+1
 	ld de,0
 	ld hl,FILE_NAME_OFFSET
@@ -2078,48 +2591,72 @@ createfileslist
 	ld (hl),a
 	ld de,FILE_DATA_SIZE-FILE_ATTRIB_OFFSET
 	add hl,de
-;check if we have space for more files
-	ld a,(browserpanel.filecount)
-	inc a
-	ld (browserpanel.filecount),a
-	cp BROWSER_FILE_COUNT
-	jp c,.fileenumloop
+	ld (.filedataaddr),hl
+	add a,a
+	jr c,.countfile
+	ld hl,(browserfoldercount)
+	inc hl
+	ld (browserfoldercount),hl
+.countfile
+	ld hl,(browserfilecount)
+	inc hl
+	ld (browserfilecount),hl
+	ld hl,sortbrowserpage.filecount
+	inc (hl)
+	jp nz,.skiptonextfile
+	inc hl
+	inc (hl)
+	jp .skiptonextfile
+.cutlist
+	ld a,1
+	ld (.listcut),a
 .sortfiles
-	ld a,(browserpanel.filecount)
+	ld a,(browserpagecount)
+	or a
+	jr nz,.sortlastpage
+	ld hl,(browserfilecount)
+	ld de,-(BROWSER_PANEL_FILE_COUNT+1)
+	add hl,de
+	jr nc,.sorttopanel
+.sortlastpage
+	call sortbrowserpage
+	jr z,.mergepages
+	ld a,(browserpagecount)
+	or a
+	jr z,.nopages
+	call limitbrowserlist ;without the files that didn't get a page
+.mergepages
+	ld a,(browserpagecount)
+	dec a
+	call nz,mergebrowserpages
+	xor a
+	call setbrowserwindow
+	call fillbrowserpanel
+	jr .done
+.nopages
+	ld hl,BROWSER_PANEL_FILE_COUNT
+	ld (browserfilecount),hl
+	ld a,l
+	ld (.listcut),a
+.sorttopanel
+	ld bc,(browserfilecount)
+	ld a,c
+	ld (browserpanel.filecount),a
+	or a
+	jr z,.done
+	ld iy,browserpanel.fileslist
+	call sortfiles
+	call finishbrowserpanel
+.done
+	call restoreplayerpages
+.listcut=$+1
+	ld a,0
 	or a
 	ret z
-	ld c,a
-	ld b,0
-	ld a,12
-	ld ix,fileextsortkeyoffsets
-	ld hl,0x8000
-	ld de,FILE_DATA_SIZE
-	ld iy,browserpanel.fileslist
-	call radixsort
-;remove '*' padding restoring SFN to original null-terminated string form
-	ld a,(browserpanel.filecount)
-	ld b,a
-	ld hl,browserpanel.fileslist+FILE_NAME_OFFSET
-.removepaddingnextfile
-	ld de,hl
-	push hl
-.removepaddingloop
-	ld a,(hl)
-	inc hl
-	cp '*'
-	jr z,.removepaddingloop
-	ld (de),a
-	inc de
-	or a
-	jr nz,.removepaddingloop
-	pop hl
-	ld de,FILE_DATA_SIZE
-	add hl,de
-	djnz .removepaddingnextfile
-;store player ids after sorting so that they don't affect the sort order
-	ld ix,browserpanel
-	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
-	jp setplayerids
+	call drawui
+	ld hl,toomanyfilesstr
+	ld (drawerrorwindowhl.errorstr),hl
+	jp drawerrorwindowhl.drawwindow
 
 setplayerids
 ;ix = panel
@@ -2204,6 +2741,7 @@ runoptions
 	push bc
 	push bc
 	call unloadplayers
+	call freebrowserpages
 	call closeplayersfile
 	call savedefaultplaylist
 	ld a,(gpsettings.sharedpages+2)
@@ -2265,12 +2803,21 @@ fileslist ds FILE_DATA_SIZE
 	ends
 
 browserpanel PANEL
-	ds FILE_DATA_SIZE*(BROWSER_FILE_COUNT-1)
+	ds FILE_DATA_SIZE*(BROWSER_PANEL_FILE_COUNT-1)
 inifilebuffer equ browserpanel
+
+;the sorted list of all files in the folder if they don't fit in browserpanel
+browserfilecount ds 2
+browserfoldercount ds 2 ;drives and folders
+browserwindow ds 1 ;the panel starts at the file browserwindow*BROWSER_WINDOW_STEP
+browserpagecount ds 1 ;0 if the panel holds all files
+browserpages ds BROWSER_MAX_PAGES+1 ;BROWSER_PAGE_FILE_COUNT files per page, +1 for the first page of the merge
+	assert browserpages == browserpagecount+1 ;newbrowserpage and freelastbrowserpage
 
 playlistdatastart=$
 playlistpanelversion ds 2
 playlistpanel PANEL
+	assert playlistpanel%256 != browserpanel%256 ;the panels are told apart by ixl
 	ds FILE_DATA_SIZE*(PLAYLIST_FILE_COUNT-1)
 playlistdatasize=$-playlistdatastart
 

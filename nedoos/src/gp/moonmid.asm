@@ -17,7 +17,6 @@ MMIDVOLUMEBOOST = 16 ;subtracted from every attenuation
 TITLELENGTH = 64
 MEMORYSTREAMMAXPAGES = 210
 MEMORYSTREAMERRORMASK = 255
-	DEFINE MIDUIVOICES ;moonmid/ui.asm shows mmidvoicecount
 
 	org PLAYERSTART
 
@@ -155,6 +154,7 @@ mmidunload
 	call opl4mute
 	jp memorystreamfree
 
+	DEFINE MIDUIVOICES ;moonmid/ui.asm shows mmidvoicecount
 	include "moonmid/ui.asm"
 
 	include "moonmid/pitch_table.asm"

@@ -1,5 +1,3 @@
-; Number to decimal string conversion, moved here from moonxm.asm and moonmod.asm
-
 atodecimalstring
 ;a = number
 ;de = string buffer
