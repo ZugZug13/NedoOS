@@ -111,6 +111,9 @@ usemoonsoundtimer
 	or e
 	endm
 
+playerredraw
+	ret
+
 musicload
 ;cde = file extension
 ;hl = input file name

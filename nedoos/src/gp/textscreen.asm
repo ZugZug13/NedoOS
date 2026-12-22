@@ -4,6 +4,8 @@
 ; Define DIRECT_PRINTING to print directly to the screen memory, much faster than PRCHAR.
 ; Otherwise the same functions use OS calls.
 ;
+; Only GP draws. Players ask for it through the callbacks in GPSETTINGS: drawcustomui and drawverticalbar.
+;
 ; settextpos and settextcolor replace OS_SETXY and OS_SETCOLOR and take the same parameters
 ; no line breaks, no scrolling
 ;
@@ -191,6 +193,131 @@ recodetable
 	pop bc
 	inc de
 	djnz printtext_de
+	ret
+
+	endif
+
+drawverticalbar
+;draws the rows of a vertical bar that change with its height, does nothing in background
+;keeps the colors that are on the screen
+;de = yx of the bottom row, x must be even
+;b = width
+;a = new height in half blocks
+;c = height on the screen, must be different
+	ld h,a
+	cp c
+	jr c,.falling
+	ld a,c
+	ld c,h
+.falling
+;a = lower height, c = higher height, h = new height
+	and 0xfe
+	ld l,a ;half blocks below the first row to draw
+	ld a,c
+	inc a
+	sub l
+	srl a
+	ld c,a ;row count
+	ld a,h
+	sub l
+	ld h,a ;height of the bar above the start of the first row
+	srl l
+	ld a,d
+	sub l
+
+	ifdef DIRECT_PRINTING
+
+	ld d,h
+;text address, see above
+	add a,7
+	ld h,a
+	xor a
+	srl h
+	rra
+	srl h
+	rra
+	srl e
+	or e
+	ld l,a
+	ld a,h
+	or 0xc0
+	ld h,a
+	ld a,(user_scr0_low)
+	ld e,a
+	ld a,(user_scr0_high)
+	cp e
+	ret z ;in background both are the dummy page
+	ld a,(curpgc000)
+	push af
+	push bc
+	ld a,(user_scr0_high) ;read right before mapping, see above
+	SETPGC000
+	pop bc
+.rowloop
+	push hl
+	ld e,b
+	ld a,d
+	dec a
+	ld a,' '
+	jp m,.columnloop
+	ld a,(recodetable+0xdc-0x80) ;lower half block
+	jr z,.columnloop
+	ld a,(recodetable+0xdb-0x80) ;full block
+.columnloop
+	ld (hl),a
+	dec b
+	jr z,.rowdone
+	set 5,h
+	ld (hl),a
+	res 5,h
+	inc l
+	djnz .columnloop
+.rowdone
+	ld b,e
+	pop hl
+;one row up
+	ld a,l
+	sub 64
+	ld l,a
+	jr nc,$+3
+	dec h
+	dec d
+	dec d
+	dec c
+	jr nz,.rowloop
+	pop af
+	SETPGC000
+	ret
+
+	else
+
+	ld d,a
+.rowloop
+	push hl,bc,de
+	OS_SETXY
+	OS_GETATTR ;PRCHAR writes the color too
+	ld e,a
+	OS_SETCOLOR
+	pop de,bc,hl
+	push hl,bc,de
+	ld a,h
+	dec a
+	ld a,' '
+	jp m,.columnloop
+	ld a,0xdc ;lower half block
+	jr z,.columnloop
+	ld a,0xdb ;full block
+.columnloop
+	push af,bc
+	PRCHAR
+	pop bc,af
+	djnz .columnloop
+	pop de,bc,hl
+	dec d
+	dec h
+	dec h
+	dec c
+	jr nz,.rowloop
 	ret
 
 	endif

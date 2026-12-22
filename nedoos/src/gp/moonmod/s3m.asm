@@ -1238,6 +1238,8 @@ s3mnewnote
 	jr z,.toneporta
 .startnote
 	ld (iy+S3MCHANNEL.voice.trigger),MODTRIGGERNOTE
+	set VISUALIZEREVENTBIT,(iy+S3MCHANNEL.voice.visualizerlevel)
+	set VISUALIZERNOTEBIT,(iy+S3MCHANNEL.voice.visualizerlevel)
 	ld a,b
 	call s3mnotetoperiod
 	call s3mtuneperiod
@@ -1811,7 +1813,10 @@ s3msetvolume
 	jp p,$+5
 	ld a,0x7f
 	sll a
+	cp (iy+S3MCHANNEL.voice.totallevel)
+	ret z
 	ld (iy+S3MCHANNEL.voice.totallevel),a
+	set VISUALIZEREVENTBIT,(iy+S3MCHANNEL.voice.visualizerlevel)
 	ret
 
 s3msetglobalvolume

@@ -46,6 +46,7 @@ MODQUIETTOTALLEVEL = 0x40*2+1 ;register 0x50 value of volume 4, quiet enough for
 frequency ds 2 ;values of registers 0x38 and 0x20
 writtenfrequency ds 2
 totallevel ds 1
+visualizerlevel ds 1 ;level of the bar and its events, see barvisualizer.asm; right after totallevel for visualizergetlimit
 writtentotallevel ds 1
 wave ds 1 ;wave register value for the next note start, 0 = unchanged
 trigger ds 1 ;MODTRIGGER* for the next modwritevoices
@@ -1038,6 +1039,8 @@ modnewnote
 	or (ix+MODSTEPDATA.period+1)
 	ret z
 	ld (iy+MODCHANNEL.voice.trigger),MODTRIGGERNOTE
+	set VISUALIZEREVENTBIT,(iy+MODCHANNEL.voice.visualizerlevel)
+	set VISUALIZERNOTEBIT,(iy+MODCHANNEL.voice.visualizerlevel)
 	ld hl,(ix+MODSTEPDATA.period)
 	ld (iy+MODCHANNEL.notenumberperiod),hl
 	call modtuneperiod
@@ -1282,9 +1285,12 @@ modsetfrequency
 modsetvolume
 ;iy = channel data
 ;a = volume
-	get_array_value d,modvolumetable
-	sll d
-	ld (iy+MODCHANNEL.voice.totallevel),d
+	get_array_value a,modvolumetable
+	sll a
+	cp (iy+MODCHANNEL.voice.totallevel)
+	ret z
+	ld (iy+MODCHANNEL.voice.totallevel),a
+	set VISUALIZEREVENTBIT,(iy+MODCHANNEL.voice.visualizerlevel)
 	ret
 
 modsetpanning
@@ -1292,6 +1298,29 @@ modsetpanning
 ;a = panning
 	get_array_value a,modpantable
 	ld (iy+MODCHANNEL.voice.pan),a
+	ret
+
+visualizergetlimit
+;hl = address of the channel's visualizerlevel
+;out: c = level for its volume, 4 less for every 3 dB, that is 16 in the total level
+;keeps b, de, hl
+	dec hl
+	ld a,(hl)
+	inc hl
+	rrca
+	rrca
+	and 0x3c
+	sub VISUALIZERMAXLEVEL
+	jr c,$+3
+	xor a
+	neg
+	ld c,a
+	ret
+
+isvisualizertimeup
+;out: cf=1 if the timer has fired
+	in a,(MOON_STAT)
+	rla
 	ret
 
 modwritevoices

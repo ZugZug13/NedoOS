@@ -29,6 +29,7 @@ cleanupvars
 ;out: zf=0 so this function can be used as error handler
 	ld hl,playerwindowloading
 	ld (CUSTOMUIADDR),hl
+	call visualizerstop
 	xor a
 	ld (titlestr),a
 	ld (currentposition),a
@@ -67,6 +68,7 @@ playerinit
 	ld a,(ix+GPSETTINGS.sharedpages)
 	ld (modfilebufferpage),a
 	call setdefaultpanning
+	call visualizerinit
 	call checkmoddevicesettings
 	call cleanupvars
 	xor a
@@ -140,6 +142,10 @@ musicload
 	call modprintinfo
 	ld a,255
 	ld (isplayingmodfile),a
+	ld a,(modinfo.channelcount)
+	ld hl,modplayer.channels+MODCHANNEL.voice.visualizerlevel
+	ld de,MODCHANNEL
+	call visualizerstart
 	ld a,(modinfo.songlength)
 	jr .finalize
 .loads3m
@@ -148,6 +154,10 @@ musicload
 	call s3mprintinfo
 	xor a
 	ld (isplayingmodfile),a
+	ld a,(s3minfo.chnum)
+	ld hl,s3mplayer.channels+S3MCHANNEL.voice.visualizerlevel
+	ld de,S3MCHANNEL
+	call visualizerstart
 	ld a,(s3mheader.ordernum)
 .finalize
 	call setprogressdelta
@@ -187,16 +197,17 @@ musicunload
 
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise
+	call visualizerdraw ;uses the time that would be spent waiting for the timer
 	ld a,(isplayingmodfile)
 	or a
 	jr nz,.playmod
-	call s3mplay
+	call s3mplay ;starts with the wait for the timer
 	ld a,(s3mplayer.patterntableindex)
 	call updateprogress
 	ld a,(s3mplayer.patterntableindex)
 	jr .finalize
 .playmod
-	call modplay
+	call modplay ;starts with the wait for the timer
 	ld a,(modplayer.patterntableindex)
 	call updateprogress
 	ld a,(modplayer.patterntableindex)
@@ -213,6 +224,7 @@ musicplay
 	include "common/memorystream.asm"
 	include "common/opl4.asm"
 	include "common/muldiv.asm"
+	include "common/barvisualizer.asm"
 	include "moonmod/common.asm"
 	include "moonmod/mod.asm"
 	include "moonmod/s3m.asm"
@@ -316,6 +328,7 @@ currentposition equ titlestr+TITLELENGTH+1
 modfilebufferpage equ currentposition+1
 isplayingmodfile equ modfilebufferpage+1
 modtempmemory equ isplayingmodfile+1
+	assert MODMAXCHANNELS <= VISUALIZERMAXCHANNELS && OPL4MAXWAVECHANNELS <= VISUALIZERMAXCHANNELS
 
 	org modtempmemory
 modinfo MODINFO

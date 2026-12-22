@@ -225,6 +225,9 @@ playerinit
 playerdeinit
 	ret
 
+playerredraw
+	ret
+
 musicload
 ;cde = file extension
 ;hl = input file name

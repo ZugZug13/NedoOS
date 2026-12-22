@@ -24,6 +24,10 @@ settings in bin\gp\gp.ini file. Note that MoonSound .mod player allows changing
 default panning of the channels, which may improve listening experience when
 using headphones.
 
+While MoonSound plays .mod and .s3m files, the player shows a volume bar for each
+channel. You can turn the bars off with the option Enable Visualizers in the
+player's settings, or with EnableVisualizers=0 in bin\gp\gp.ini
+
 ZXM-MoonSound firmware
 
 Unfortunately, the firmware 1.0 is incompatible with ZX-Evolution/baseconf.

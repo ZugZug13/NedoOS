@@ -1,3 +1,5 @@
+	include "config.asm"
+
 PLAYERSTART = 0x4000
 PLAYEREND   = 0x8000
 SYSTEM_MEMORY_END = 0x200 ;must not touch memory below this address
@@ -10,6 +12,7 @@ SYSTEM_MEMORY_END = 0x200 ;must not touch memory below this address
 	jp musicplay       ;function called in the main loop, should update progress variable
 	jp isfilesupported ;function to determine if this player can handle the file
 	                   ;GP asks it only about the extensions listed in extensionmap in main.asm, so register each new extension there
+	jp playerredraw    ;called after the player window was drawn, should draw the visualizer if there is one
 	dw playernamestr   ;player name string
 	dw 0               ;address of error string
 	dw customui        ;address of custom UI elements
@@ -21,9 +24,10 @@ MUSICLOADPROCADDR       = PLAYERSTART+0x07
 MUSICUNLOADPROCADDR     = PLAYERSTART+0x0a
 MUSICPLAYPROCADDR       = PLAYERSTART+0x0d
 ISFILESUPPORTEDPROCADDR = PLAYERSTART+0x10
-PLAYERNAMESTRADDR       = PLAYERSTART+0x12
-ERRORSTRINGADDR         = PLAYERSTART+0x14
-CUSTOMUIADDR            = PLAYERSTART+0x16
+PLAYERREDRAWPROCADDR    = PLAYERSTART+0x13
+PLAYERNAMESTRADDR       = PLAYERSTART+0x15
+ERRORSTRINGADDR         = PLAYERSTART+0x17
+CUSTOMUIADDR            = PLAYERSTART+0x19
 
 VSYNC_FREQ = 49 ;Vsync interrupt rate in Hz
 
@@ -31,6 +35,7 @@ VSYNC_FREQ = 49 ;Vsync interrupt rate in Hz
 drawprogresscallback dw 0
 drawcustomui dw 0
 idlemusichook dw 0
+drawverticalbar dw 0 ;gp.com code for visualizers, much faster than drawcustomui
 usemp3 dw 0
 usemwm dw 0
 usept3 dw 0
@@ -44,6 +49,7 @@ mididevice dw 0
 moddevice dw 0
 slowtfm dw 0
 slowmidiuart dw 0
+enablevisualizers dw 0
 cpuspeed dw 0 ;effective CPU speed in 3.5/8 MHz units, also the automatic MIDI UART delay (startup's detectcpuspeed)
 moonsoundstatus ds 1 ; 0 - no device, 1 - BomgeMoon or MoonSound with old firmware (wave ports not working), 2 - MoonSound OK
 tfmstatus ds 1 ; 0 - no device, 1 - TFM, 2 - slow TFM

@@ -2,9 +2,6 @@
 	include "../_sdk/sys_h.asm"
 	include "playerdefs.asm"
 
-;comment this out to print with OS calls, see common/textscreen.asm
-	define DIRECT_PRINTING
-
 NUM_PLAYERS = 7
 SFN_SIZE = 13
 FILE_DATA_SIZE = 52 ;keep in sync with getfiledataoffset
@@ -116,12 +113,14 @@ drawprogresscallback
 	ld hl,drawprogressincremental
 	ld (.func),hl
 	OS_GETKEY
+	ld (drawerrorwindowhl.loadingkey),a
 	sub key_esc
 	cp 1
 	sbc a,a
 	ret
 
 idlemusichook
+;called by the interrupt handler with this page at 0x4000, the kernel's page is at 0
 	ret
 
 startplayer
@@ -535,8 +534,6 @@ playlistchanged=$+1
 	ld de,defaultplaylistfilename
 saveplaylist
 ;de = filename
-	ld a,255
-	ld (playlistpanel.isinactive),a
 	push de
 	call openstream_file
 	pop de
@@ -573,6 +570,8 @@ onhotkeyO
 
 startplaying
 	call stopplaying
+	xor a
+	ld (drawerrorwindowhl.loadingkey),a
 	ld ix,(currentpaneladdr)
 	ld a,(ix+PANEL.filecount)
 	or a
@@ -876,6 +875,9 @@ loadplaylist
 	ld hl,playlistdatasize
 	call readstream_file
 	call closestream_file
+;the file has the state of the panel at the time of saving
+	ld a,255
+	ld (playlistpanel.isinactive),a
 	ld de,PLAYLIST_VERSION
 	ld hl,(playlistpanelversion)
 	sub hl,de
@@ -1002,6 +1004,11 @@ drawerrorwindow
 drawerrorwindowhl
 ;hl = error string, 0 if there is nothing to print
 	ld (.errorstr),hl
+;stop if loading was cancelled, drawprogresscallback has already taken esc from the keyboard
+.loadingkey=$+1
+	ld a,0
+	cp key_esc
+	jr z,.drawwindow
 ;show the error if esc was pressed to avoid infinitely looping through unplayable files
 	OS_GETKEY
 	cp key_esc
@@ -1468,6 +1475,9 @@ drawplayer
 	ld a,ixh
 	or ixl
 	ret z
+	call drawcustomui
+	jp playerredraw
+
 drawcustomui
 ;ix = commands
 .drawloop
@@ -1648,7 +1658,7 @@ print_hl
 	inc hl
 	jp print_hl
 
-	include "common/textscreen.asm"
+	include "textscreen.asm"
 
 strcopy_hltode
 	ld a,(hl)
@@ -1949,7 +1959,7 @@ setactiveplayer
 	xor a
 	ret
 
-gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook
+gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook+0x4000,drawverticalbar
 bomgemoonsettings dw 0
 runplayersetup db 0
 
@@ -2771,6 +2781,7 @@ musicload       = MUSICLOADPROCADDR - 1
 musicunload     = MUSICUNLOADPROCADDR - 1
 musicplay       = MUSICPLAYPROCADDR - 1
 isfilesupported = ISFILESUPPORTEDPROCADDR - 1
+playerredraw    = PLAYERREDRAWPROCADDR - 1
 
 	include "../_sdk/file.asm"
 	include "common/radixsort.asm"

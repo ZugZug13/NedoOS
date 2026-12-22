@@ -104,6 +104,9 @@ xmamigaperiodlookuppage=$+1
 	OS_DELPAGE
 	ret
 
+playerredraw
+	ret
+
 musicload
 ;cde = file extension
 ;hl = input file name

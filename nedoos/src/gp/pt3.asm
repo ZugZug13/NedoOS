@@ -121,6 +121,9 @@ initmidi
 playerdeinit
 	ret
 
+playerredraw
+	ret
+
 musicload
 ;cde = file extension
 ;hl = input file name
@@ -176,8 +179,9 @@ musicunload
 	ld a,(isplayingmidfile)
 	or a
 	jp nz,midunload
-	ld a,(playerpage)
+	OS_GETMAINPAGES
 ;the player page can be freed after unloading, so switch to the empty hook in gp.com
+	ld a,d ;the page of gp.com
 .idlemusichook=$+1
 	ld hl,0
 	OS_SETMUSIC

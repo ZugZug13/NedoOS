@@ -25,6 +25,23 @@ startup
 	OS_CLS
 	ld de,COLOR_DEFAULT
 	OS_SETCOLOR
+	ifdef DIRECT_PRINTING
+;printtext_de restores the page from curpgc000, other kernels may keep the page numbers at other addresses
+;the error can't be shown before turnturboon, an app without a screen has no focus: no text, no keys
+	OS_GETMAINPAGES
+	ld a,(curpgc000)
+	xor l
+	ld l,a
+	ld a,(curpg8000)
+	xor h
+	or l
+	ld l,a
+	ld a,(curpg4000)
+	xor e
+	or l
+	ld hl,kernelmismatchstr
+	ret nz
+	endif
 	ld de,currentfolder
 	OS_GETPATH
 	ld hl,(currentfolder+2)
@@ -78,6 +95,11 @@ runsetup
 	ld a,(hl)
 	and 1
 	call updatecheckbox
+	ld hl,(gpsettings.enablevisualizers)
+	ld de,enablevisualizersoption
+	ld a,(hl)
+	and 1
+	call updatecheckbox
 	call redrawplayersetupui
 	ld hl,playersetupmsgtable
 	ld (currentmsgtable),hl
@@ -94,7 +116,7 @@ checkinifile
 	or h
 	jr z,.isoutdated
 	ld a,(hl)
-	cp '3'
+	cp '4'
 	ret z
 .isoutdated
 	ld hl,builtininifile
@@ -146,6 +168,8 @@ slowtfmoption
 	dw slowtfmoptionstr : dw slowtfmhandler : dw slowtfmoptiondescstr
 slowmidiuartoption
 	dw slowmidiuartoptionstr : dw slowmidiuarthandler : dw slowmidiuartoptiondescstr
+enablevisualizersoption
+	dw enablevisualizersoptionstr : dw enablevisualizershandler : dw enablevisualizersoptiondescstr
 playersetupoptioncount=($-playersetupoptions)/6
 
 MIDI_DEVICE_WINDOW_X = 4
@@ -166,7 +190,7 @@ playersetupui
 	CUSTOMUIPRINTTEXT ,MOD_DEVICE_WINDOW_X+2,MOD_DEVICE_WINDOW_Y,moddevicestr
 	CUSTOMUIDRAWWINDOW ,MOD_DEVICE_WINDOW_X,MOD_DEVICE_WINDOW_Y,24,3
 	CUSTOMUIPRINTTEXT ,MOD_DEVICE_WINDOW_X+2,MOD_DEVICE_WINDOW_Y,moddevicestr
-	CUSTOMUIDRAWWINDOW ,MISC_OPTION_WINDOW_X,MISC_OPTION_WINDOW_Y,34,3
+	CUSTOMUIDRAWWINDOW ,MISC_OPTION_WINDOW_X,MISC_OPTION_WINDOW_Y,34,4
 	CUSTOMUIPRINTTEXT ,MISC_OPTION_WINDOW_X+2,MISC_OPTION_WINDOW_Y,miscoptionstr
 	CUSTOMUIDRAWEND
 
@@ -182,7 +206,11 @@ modoption3str db MOD_DEVICE_WINDOW_Y+3,MOD_DEVICE_WINDOW_X+1,"[ ] GeneralSound  
 bomgemoonoptionstr    db MISC_OPTION_WINDOW_Y+1,MISC_OPTION_WINDOW_X+1,"[ ] OPL3-only Device (BomgeMoon)  ",0
 slowtfmoptionstr      db MISC_OPTION_WINDOW_Y+2,MISC_OPTION_WINDOW_X+1,"[ ] Slow TurboSound-FM            ",0
 slowmidiuartoptionstr db MISC_OPTION_WINDOW_Y+3,MISC_OPTION_WINDOW_X+1,"[ ] MIDI UART at 3.5Mhz CPU       ",0
+enablevisualizersoptionstr db MISC_OPTION_WINDOW_Y+4,MISC_OPTION_WINDOW_X+1,"[ ] Enable Visualizers            ",0
 
+	ifdef DIRECT_PRINTING
+kernelmismatchstr db "GP was built for a different NedoOS kernel!",0
+	endif
 settingsheaderstr db "GP v0.9.0 Settings",0
 setuphotkeysstr db "ESC=Save&Continue  Space=Select  Up/Down=Nagivate",0
 mididevicestr db "MIDI Device...",0
@@ -199,6 +227,7 @@ modoption3descstr db "Проигрывать через прошивку GeneralSound/NeoGS.",0
 bomgemoonoptiondescstr db "Включите, если у вас нет MoonSound, но есть карта с OPL3 чипом.",0
 slowtfmoptiondescstr db "Включите, если ваш TurboSound-FM работает плохо или не работает.",0
 slowmidiuartoptiondescstr db "Включите, если MIDI в MultiSound не работает или слышны обрывки нот.",0
+enablevisualizersoptiondescstr db "Разрешает плееру показывать визуализацию во время проигрывания.",0
 
 activeoption db 0
 inifileversionsettings dw 0
@@ -312,6 +341,15 @@ slowtfmhandler
 slowmidiuarthandler
 	ld hl,(gpsettings.slowmidiuart)
 	ld de,slowmidiuartoption
+	ld a,(hl)
+	cpl
+	and 1
+	call updatecheckbox
+	jp drawsetupoptions
+
+enablevisualizershandler
+	ld hl,(gpsettings.enablevisualizers)
+	ld de,enablevisualizersoption
 	ld a,(hl)
 	cpl
 	and 1
@@ -527,6 +565,9 @@ settingsvars
 	SETTINGSVARDEF 0x32,inifileversionsettings,0
 	SETTINGSVARDEF 0x78,gpsettings.slowtfm,0
 	SETTINGSVARDEF 0x3C,gpsettings.slowmidiuart,0
+	ifdef ENABLE_VISUALIZER ;a setting that isn't set is off and can't be ticked
+	SETTINGSVARDEF 0x62,gpsettings.enablevisualizers,1
+	endif
 settingsvarcount=($-settingsvars)/SETTINGSVAR
 
 copysettings
