@@ -1,4 +1,4 @@
-; MIDI info window of the GP MIDI players (moonmid, pt3): the title in cp866, the header fields, live tempo and voices
+; MIDI info window of the GP MIDI players (moonmid, pt3): the title, the header fields, live tempo and voices
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
 ; The player includes common/smf.asm, common/decimal.asm and common/muldiv.asm, reserves
@@ -36,8 +36,7 @@ midprintinfo
 	ld hl,smftitlebuffer
 	ld a,(smfinfo.titlelength)
 	ld b,a
-	call maskshiftjis
-	call cp1251tocp866
+	call masktitle
 	ld a,(smfinfo.format)
 	add a,'0'
 	ld (midformatstr+3),a
@@ -192,136 +191,49 @@ midsettempostr
 .done	ld (hl),0
 	ret
 
-maskshiftjis
-;hl = zero-terminated string, b = its length in bytes
-;out: hl = string, b = its new length
-;if the string looks like Shift-JIS replaces every Japanese character with one '?', in place
-	push hl
-	push bc
-	call isshiftjis
-	pop bc
-	pop hl
-	ret nc
-	push hl
+masktitle
+;hl = string, b = its length in bytes (0 = empty)
+;converts in place: control characters become spaces, characters above 0x7f become '?', trailing spaces are cut
+;the encoding is unknown, 0x81-0x90 is taken as the first byte of a two-byte Shift-JIS character
+;(0x91-0x9f can be one too, but Western titles have quotes and dashes there)
 	ld d,h
 	ld e,l
-	ld c,0
-.loop
-	ld a,(hl)
-	inc hl
-	cp 0x80
-	jr c,.store
-	call isshiftjislead
-	jr nc,.mask
-	inc hl
-	dec b
-	jr nz,$+3
-	inc b ;cut in the middle of a character, end the loop
-.mask
-	ld a,'?'
-.store
-	ld (de),a
-	inc de
-	inc c
-	djnz .loop
-	ld b,c
-	pop hl
-	ret
-
-isshiftjis
-;hl = zero-terminated string, b = its length in bytes
-;out: cf=1 if it has a character with the lead byte 0x81-0x83 (kana, symbols) right before one with 0x81-0x9f,
-;cp1251 has rare letters and punctuation there
+	push de ;the end of the title without trailing spaces
 	inc b
 	jr .next
 .loop
 	ld a,(hl)
 	inc hl
-	call isshiftjislead
-	jr nc,.next
-	dec b
-	jr z,.no ;cut in the middle of a character
-	cp 0x84
-	ld a,(hl)
-	inc hl
-	jr nc,.next
-	cp 0x40
-	jr c,.next
-	ld a,(hl)
-	sub 0x81
-	cp 0x9f-0x81+1
-	ret c
-.next
-	djnz .loop
-.no
-	or a
-	ret
-
-isshiftjislead
-;a = byte
-;out: cf=1 if it's the first byte of a two-byte character, 0x81-0x9f or 0xe0-0xfc
-;keeps a
-	cp 0x81
-	ccf
-	ret nc
-	cp 0xa0
-	ret c
-	cp 0xe0
-	ccf
-	ret nc
-	cp 0xfd
-	ret
-
-cp1251tocp866
-;hl = string, b = its length in bytes (0 = empty), zeroes inside it are converted too
-;converts in place: control characters become spaces, trailing spaces are cut by moving the terminator
-	ld d,h
-	ld e,l
-	inc b
-	jr .next
-.loop	ld a,(hl)
 	cp 0x80
 	jr nc,.high
 	cp 0x7f
 	jr z,.space
-	cp ' '
+	cp ' '+1
 	jr nc,.store
-.space	ld a,' '
-	jr .store
-.high	cp 0xc0
-	jr c,.table
-	sub 0x40 ;letters C0-EF go to 80-AF
-	cp 0xb0
-	jr c,.store
-	add a,0x30 ;letters F0-FF go to E0-EF
-	jr .store
-.table	push hl
-	add a,(cp1251table-0x80)%256
-	ld l,a
-	adc a,(cp1251table-0x80)/256
-	sub l
-	ld h,a
-	ld a,(hl)
-	pop hl
-.store	ld (hl),a
-	inc hl
-	cp ' '
-	jr z,.next
-	ld d,h
-	ld e,l
-.next	djnz .loop
-	xor a
+.space
+	ld a,' '
 	ld (de),a
+	inc de
+	jr .next
+.high
+	sub 0x81
+	cp 0x90-0x81+1
+	ld a,'?'
+	jr nc,.store
+	inc hl
+	dec b
+	jr nz,.store
+	inc b ;cut in the middle of a character, end the loop
+.store
+	ld (de),a
+	inc de
+	pop af
+	push de
+.next
+	djnz .loop
+	pop hl
+	ld (hl),b
 	ret
-
-cp1251table
-;0x80-0xBF: exact cp866 characters where they exist, look-alikes otherwise, '?' when nothing fits
-	db "?",0x83,",",0xa3,'"',".++E%?<?",0x8a,"??" ;80-8F: Dje Gje lowquote gje lowdquote ellipsis dagger ddagger euro permille Lje lsaquo Nje Kje Tshe Dzhe
-	db "?",0x27,0x27,'"','"',0xf9,"--???>?",0xaa,"??" ;90-9F: dje 4 quotes bullet endash emdash (98) tm lje rsaquo nje kje tshe dzhe
-	db " ",0xf6,0xf7,"J",0xfd,0x83,"|?",0xf0,"c",0xf2,'"',"--R",0xf4 ;A0-AF: nbsp Ushort ushort Je currency Gheup brokenbar section Yo copyright UkrIe laquo not shy registered Yi
-	db 0xf8,"+Ii",0xa3,"u?",0xfa,0xf1,0xfc,0xf3,'"',"jSs",0xf5 ;B0-BF: degree plusminus UkrI ukri gheup micro pilcrow middot yo numero ukrie raquo je Dze dze yi
-cp1251tablesize = $-cp1251table
-	assert cp1251tablesize == 64 ;cp1251tocp866 looks up 0x80-0xBF
 
 drawcustomui
 .callback=$+1
