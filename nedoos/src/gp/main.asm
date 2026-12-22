@@ -2,6 +2,9 @@
 	include "../_sdk/sys_h.asm"
 	include "playerdefs.asm"
 
+;comment this out to print with OS calls, see common/textscreen.asm
+	define DIRECT_PRINTING
+
 NUM_PLAYERS = 7
 SFN_SIZE = 13
 FILE_DATA_SIZE = 52 ;keep in sync with getfiledataoffset
@@ -57,10 +60,10 @@ drawprogress
 	ret z
 .color=$+1
 	ld de,COLOR_PANEL_DIR
-	OS_SETCOLOR
+	call settextcolor
 .pos=$+1
 	ld de,0x0b08
-	OS_SETXY
+	call settextpos
 .counteraddr=$+1
 	ld hl,0
 	ld a,(hl)
@@ -69,24 +72,15 @@ drawprogress
 	or a
 	jr z,.drawremaining
 	ld b,a
-.drawdoneloop
-	push bc
 	ld a,178
-	PRCHAR
-	pop bc
-	djnz .drawdoneloop
+	call printrepeatedchar ;keeps c
 .drawremaining
 	ld a,64
 	sub c
 	ret z
 	ld b,a
-.drawremainingloop
-	push bc
 	ld a,176
-	PRCHAR
-	pop bc
-	djnz .drawremainingloop
-	ret
+	jp printrepeatedchar
 
 drawprogressincremental
 ;out: a = number of ticks until the next draw
@@ -106,16 +100,12 @@ drawprogressincremental
 	ld de,(drawprogress.pos)
 	add e
 	ld e,a
-	OS_SETXY
+	call settextpos
 	ld de,(drawprogress.color)
-	OS_SETCOLOR
+	call settextcolor
 	pop bc
-.drawloop
-	push bc
 	ld a,178
-	PRCHAR
-	pop bc
-	djnz .drawloop
+	call printrepeatedchar
 	ld a,30
 	ret
 
@@ -232,7 +222,7 @@ mainmsghandlers_start
 	db key_down      : dw gonextfile
 	db key_enter     : dw startplaying
 	db key_esc       : dw confirmplayerexit
-	db ' '	         : dw addtoplaylist
+	db ' '	         : dw onhotkeyspace
 	db key_tab       : dw switchpanels
 	db key_backspace : dw clearplaylist
 	db key_home      : dw gotop
@@ -339,6 +329,10 @@ setcurrentpanel
 	call drawcursorline
 	call getplaylistpanelparams
 	jp drawcursorline
+
+onhotkeyspace
+	call addtoplaylist
+	jp mainidle ;keeps the key repeat slow
 
 addtoplaylist
 	call markplaylistdirty
@@ -778,7 +772,9 @@ gopagedown
 	ld b,FILE_LINE_COUNT
 	call setnextfileindex
 	djnz $-3
-	jp drawcurrentpanelfilelist
+drawmovedpage
+	call drawcurrentpanelfilelist
+	jp mainidle
 
 gonextfile
 	call getcurrentpanelcursor
@@ -824,27 +820,19 @@ drawmovedcursor
 ;b = old PANEL.firstfiletoshow
 	ld a,(browserwindowmoved)
 	or a
-	jp nz,drawcurrentpanelfilelist ;file indices have changed
+	jr nz,.drawall ;file indices have changed
 	ld a,(ix+PANEL.firstfiletoshow)
 	cp b
-	jr z,.drawlines
-	push bc
-	ld de,(currentpanelpos)
-	dec e ;scroll together with the window frame, x and width must be even
-	ld hl,FILE_LINE_COUNT*256+FILE_DISPLAY_INFO_SIZE+2
-	jr c,.scrolldown
-	OS_SCROLLUP
-	jr .scrolled
-.scrolldown
-	OS_SCROLLDOWN
-.scrolled
-	pop bc
-.drawlines
+	jr nz,.drawall
 	ld a,c
 	call .drawline
 	ld ix,(currentpaneladdr)
 	ld a,(ix+PANEL.currentfileindex)
 	call .drawline
+	jr .wait
+.drawall
+	call drawcurrentpanelfilelist
+.wait
 	jp mainidle.wait2frames ;the same cursor speed on fast and slow computers while a key is held
 .drawline
 	ld ix,(currentpaneladdr)
@@ -856,9 +844,10 @@ drawcursorline
 ;de = panel position
 	ld a,(ix+PANEL.currentfileindex)
 drawfileline
-;a = file index, must be on the screen
+;a = file index
 	ld c,a
 	sub (ix+PANEL.firstfiletoshow)
+	ret c ;above the first line, happens after removing files from the end of a long playlist
 	add a,d
 	ld d,a
 	ld b,1
@@ -875,7 +864,7 @@ gopageup
 	ld b,FILE_LINE_COUNT
 	call setprevfileindex
 	djnz $-3
-	jp drawcurrentpanelfilelist
+	jp drawmovedpage
 
 loadplaylist
 ;de = filename
@@ -1026,7 +1015,7 @@ drawerrorwindowhl
 	jp startplaying
 .drawwindow
 	ld de,COLOR_ERROR_WINDOW
-	OS_SETCOLOR
+	call settextcolor
 .errorstr=$+1
 	ld hl,0
 	ld a,l
@@ -1045,13 +1034,13 @@ drawerrorwindowhl
 	ld de,10*256+16
 	call drawwindow
 	ld de,10*256+18
-	OS_SETXY
+	call settextpos
 	ld hl,errorwindowheaderstr
-	call print_hl
+	call printtext_hl
 	ld de,12*256+18
-	OS_SETXY
+	call settextpos
 	ld hl,(.errorstr)
-	call print_hl
+	call printtext_hl
 	YIELDGETKEYLOOP
 	jp drawui
 errorcustomui
@@ -1068,7 +1057,7 @@ drawplayerwindow
 	inc a
 	ret z
 	ld de,COLOR_PANEL
-	OS_SETCOLOR
+	call settextcolor
 .pos=$+1
 	ld de,0x0806
 .size=$+1
@@ -1120,12 +1109,12 @@ drawplaytime
 	call getplaytimestring
 .pos=$+1
 	ld de,0x0d43
-	OS_SETXY
+	call settextpos
 .color=$+1
 	ld de,COLOR_CURSOR
-	OS_SETCOLOR
+	call settextcolor
 	ld hl,playtimestr
-	jp print_hl
+	jp printtext_hl
 
 drawplaytimeincremental
 ;out: a = number of ticks until the next draw
@@ -1155,11 +1144,11 @@ drawplaytimeincremental
 	ld a,e
 	add a,c
 	ld e,a
-	OS_SETXY
+	call settextpos
 	ld de,(drawplaytime.color)
-	OS_SETCOLOR
+	call settextcolor
 	pop hl
-	call print_hl
+	call printtext_hl
 	ld a,VSYNC_FREQ/2
 	ret
 
@@ -1168,10 +1157,10 @@ drawsongtitle
 	inc a
 	ret z
 	ld de,COLOR_PANEL_DIR
-	OS_SETCOLOR
+	call settextcolor
 .pos=$+1
 	ld de,0x0a08
-	OS_SETXY
+	call settextpos
 .straddr=$+1
 	ld hl,0
 	ld a,l
@@ -1179,7 +1168,7 @@ drawsongtitle
 	jr z,.usefilename
 	ld a,(hl)
 	or a
-	jp nz,print_hl
+	jp nz,printtext_hl
 .usefilename
 	ld ix,(currentpaneladdr)
 	ld a,(ix+PANEL.currentfileindex)
@@ -1191,23 +1180,23 @@ drawsongtitle
 	sub e
 	ld d,a
 	add hl,de
-	jp print_hl
+	jp printtext_hl
 
 drawplayerwindowtitle
 	ld a,(.pos)
 	inc a
 	ret z
 	ld de,COLOR_CURSOR
-	OS_SETCOLOR
+	call settextcolor
 .pos=$+1
 	ld de,0x0808
-	OS_SETXY
+	call settextpos
 devicemask=$+1
 	ld bc,0
 	ld a,b
 	or c
 	ld hl,(PLAYERNAMESTRADDR)
-	jp z,print_hl
+	jp z,printtext_hl
 	ld hl,playingstr
 	ld de,filinfo
 	call strcopy_hltode
@@ -1238,28 +1227,41 @@ devicemask=$+1
 	ld hl,playing1str
 	call strcopy_hltode
 	ld hl,filinfo
-	jp print_hl
+	jp printtext_hl
+
+printrepeatedchar
+;a = character
+;b = count, not 0
+;keeps c
+	push bc
+	ld hl,linebuffer
+	ld e,b
+	ld (hl),a
+	inc hl
+	djnz $-2
+	ld b,e
+	ld de,linebuffer
+	call printtext_de
+	pop bc
+	ret
 
 drawwindowline
 ;d = left char
 ;e = right char
 ;c = middle char
 ;b = middle char count
-	ld a,d
-	push de
-	push bc
-	PRCHAR
-	pop bc
-.drawloop
-	push bc
-	ld a,c
-	PRCHAR
-	pop bc
-	djnz .drawloop
-	pop de
-	ld a,e
-	PRCHAR
-	ret
+	ld hl,linebuffer
+	ld (hl),d
+	inc hl
+	ld a,b
+	ld (hl),c
+	inc hl
+	djnz $-2
+	ld (hl),e
+	add a,2
+	ld b,a
+	ld de,linebuffer
+	jp printtext_de
 
 drawwindow
 ;e = left coord
@@ -1269,7 +1271,7 @@ drawwindow
 ;top line
 	push de
 	push bc
-	OS_SETXY
+	call settextpos
 	pop bc
 	push bc
 	ld de,0xc9bb
@@ -1277,12 +1279,12 @@ drawwindow
 	call drawwindowline
 	pop bc
 	pop de
-	inc d
 ;client area
 .drawloop
+	inc d
 	push de
 	push bc
-	OS_SETXY
+	call settextpos
 	pop bc
 	push bc
 	ld de,0xbaba
@@ -1290,16 +1292,16 @@ drawwindow
 	call drawwindowline
 	pop bc
 	pop de
-	inc d
 	dec c
 	jr nz,.drawloop
 ;bottom line
+	inc d
 	push bc
-	OS_SETXY
+	call settextpos
 	pop bc
 	ld de,0xc8bc
 	ld c,0xcd
-	jp drawwindowline
+	jr drawwindowline
 
 getfiledataoffset
 ;a = index
@@ -1367,32 +1369,21 @@ browserwindowmoved=$+1
 	cp 0
 	ret nc
 	push de
-	push hl
 	push bc
-	OS_SETXY
-	pop bc
+	push hl
+	call settextpos
 	pop ix
+	pop bc
 	push bc
 	push ix
 	call getfileinfocolor
-	OS_SETCOLOR
-	pop hl
-	pop bc
-	push bc
+	call settextcolor
+	pop de
+	push de
 	ld b,FILE_DISPLAY_INFO_SIZE
-.printdisplaystringloop
-	push bc
-	push hl
-	ld a,(hl)
-	or a
-	jr nz,$+4
-	ld a,' '
-	PRCHAR
+	call printtext_de ;zeros after the string look like spaces
 	pop hl
-	pop bc
-	inc hl
-	djnz .printdisplaystringloop
-	ld de,FILE_DATA_SIZE-FILE_DISPLAY_INFO_SIZE
+	ld de,FILE_DATA_SIZE
 	add hl,de
 	pop bc
 	pop de
@@ -1434,30 +1425,30 @@ currentpanelpos=$+1
 
 drawbrowserwindow
 	ld de,COLOR_PANEL
-	OS_SETCOLOR
+	call settextcolor
 	ld de,FILES_WINDOW_X
 	ld bc,FILE_DISPLAY_INFO_SIZE*256+FILE_LINE_COUNT
 	call drawwindow
 	ld de,COLOR_CURSOR
-	OS_SETCOLOR
+	call settextcolor
 	ld de,FILES_WINDOW_X+2
-	OS_SETXY
+	call settextpos
 	ld hl,currentfolder
-	call print_hl
+	call printtext_hl
 	jp drawbrowserfileslist
 
 drawplaylistwindow
 	ld de,COLOR_PANEL
-	OS_SETCOLOR
+	call settextcolor
 	ld de,FILES_WINDOW_X+FILE_DISPLAY_INFO_SIZE+2
 	ld bc,FILE_DISPLAY_INFO_SIZE*256+FILE_LINE_COUNT
 	call drawwindow
 	ld de,COLOR_CURSOR
-	OS_SETCOLOR
+	call settextcolor
 	ld de,FILES_WINDOW_X+FILE_DISPLAY_INFO_SIZE+4
-	OS_SETXY
+	call settextpos
 	ld hl,playliststr
-	call print_hl
+	call printtext_hl
 	jr drawplaylistfileslist
 
 redraw	ld e,7
@@ -1535,16 +1526,15 @@ drawcustomui
 	ld hl,1
 	add hl,de
 	ld hl,(ix+CUSTOMUIPRINTTEXT.straddr)
-	jp c,print_hl
+	jp c,printtext_hl
 	push hl
-	OS_SETXY
+	call settextpos
 	pop hl
-	jp print_hl
+	jp printtext_hl
 .setcolor
 	ld e,(ix+CUSTOMUISETCOLOR.color)
 	ld d,0
-	OS_SETCOLOR
-	ret
+	jp settextcolor
 .playerwindow
 	ld l,(ix+CUSTOMUIPLAYERWINDOW.topleftx)
 	ld h,(ix+CUSTOMUIPLAYERWINDOW.toplefty)
@@ -1588,11 +1578,11 @@ drawcustomui
 	ld a,e
 	add a,27
 	ld e,a
-	OS_SETXY
+	call settextpos
 	ld de,COLOR_PANEL_DIR
-	OS_SETCOLOR
+	call settextcolor
 	ld hl,loadingstr
-	jp print_hl
+	jp printtext_hl
 .songtitle
 	ld l,(ix+CUSTOMUISONGTITLE.posx)
 	ld h,(ix+CUSTOMUISONGTITLE.posy)
@@ -1609,7 +1599,7 @@ drawcustomui
 	ld c,(ix+CUSTOMUISEPARATOR.middlechar)
 	push bc
 	push hl
-	OS_SETXY
+	call settextpos
 	pop de
 	pop bc
 	jp drawwindowline
@@ -1618,13 +1608,14 @@ drawcustomui
 	ld d,(ix+CUSTOMUIVERTICALLINE.posy)
 	ld b,(ix+CUSTOMUIVERTICALLINE.height)
 	ld a,(ix+CUSTOMUIVERTICALLINE.linechar)
+	ld (linebuffer),a
 .linedrawloop
 	push bc
 	push de
-	OS_SETXY
-.linechar=$+1
-	ld a,0
-	PRCHAR
+	call settextpos
+	ld de,linebuffer
+	ld b,1
+	call printtext_de
 	pop de
 	pop bc
 	inc d
@@ -1656,6 +1647,8 @@ print_hl
 	pop hl
 	inc hl
 	jp print_hl
+
+	include "common/textscreen.asm"
 
 strcopy_hltode
 	ld a,(hl)
@@ -2846,6 +2839,7 @@ filinfo
 currentfolder
 	ds MAXPATH_sz
 fullpathbuffer
+linebuffer ;for printing repeated characters
 	ds MAXPATH_sz
 
 	struct PANEL

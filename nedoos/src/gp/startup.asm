@@ -385,7 +385,7 @@ drawsetupoptions
 	jr z,$+5
 	ld de,COLOR_PANEL_FILE
 	push hl
-	OS_SETCOLOR
+	call settextcolor
 	pop hl
 	ld e,(hl)
 	inc hl
@@ -397,9 +397,9 @@ drawsetupoptions
 	ld e,(hl)
 	inc hl
 	push hl
-	OS_SETXY
+	call settextpos
 	pop hl
-	call print_hl
+	call printtext_hl
 	pop hl
 	ld de,5
 	add hl,de
@@ -408,9 +408,9 @@ drawsetupoptions
 	djnz .optionsloop
 ;print desc
 	ld de,COLOR_DEFAULT
-	OS_SETCOLOR
+	call settextcolor
 	ld de,0x1600
-	OS_SETXY
+	call settextpos
 	ld hl,playersetupoptions+4
 	call getactiveoptionaddr
 	ld e,(hl)
@@ -447,7 +447,7 @@ drawsetupoptions
 	xor a
 	ld (de),a
 	ld hl,optiondescbuffer
-	jp print_hl
+	jp printtext_hl
 
 loadandparsesettings
 	ld de,settingsfilename
