@@ -257,6 +257,7 @@ playmsghandlers_end
 mainidle
 	YIELD
 	YIELD
+.wait2frames
 	YIELD
 	YIELD
 	ld a,(COMMANDLINE+2)
@@ -334,8 +335,10 @@ setcurrentpanel
 	ld (currentpaneladdr),ix
 	ld (currentpanelpos),de
 	ld (ix+PANEL.isinactive),0
-	call drawbrowserfileslist
-	jp drawplaylistfileslist
+	call getbrowserpanelparams
+	call drawcursorline
+	call getplaylistpanelparams
+	jp drawcursorline
 
 addtoplaylist
 	call markplaylistdirty
@@ -778,10 +781,10 @@ gopagedown
 	jp drawcurrentpanelfilelist
 
 gonextfile
-	ld ix,(currentpaneladdr)
+	call getcurrentpanelcursor
 	call setnextfileindex
 	ret nc
-	jp drawcurrentpanelfilelist
+	jr drawmovedcursor
 
 setprevfileindex
 ;ix = current panel
@@ -812,9 +815,60 @@ setfirstfileindex
 	jp setbrowserwindow
 
 goprevfile
-	ld ix,(currentpaneladdr)
+	call getcurrentpanelcursor
 	call setprevfileindex
-	jp drawcurrentpanelfilelist
+drawmovedcursor
+;redraws the old and the new cursor lines after the cursor moved by one file
+;ix = current panel
+;c = old PANEL.currentfileindex
+;b = old PANEL.firstfiletoshow
+	ld a,(browserwindowmoved)
+	or a
+	jp nz,drawcurrentpanelfilelist ;file indices have changed
+	ld a,(ix+PANEL.firstfiletoshow)
+	cp b
+	jr z,.drawlines
+	push bc
+	ld de,(currentpanelpos)
+	dec e ;scroll together with the window frame, x and width must be even
+	ld hl,FILE_LINE_COUNT*256+FILE_DISPLAY_INFO_SIZE+2
+	jr c,.scrolldown
+	OS_SCROLLUP
+	jr .scrolled
+.scrolldown
+	OS_SCROLLDOWN
+.scrolled
+	pop bc
+.drawlines
+	ld a,c
+	call .drawline
+	ld ix,(currentpaneladdr)
+	ld a,(ix+PANEL.currentfileindex)
+	call .drawline
+	jp mainidle.wait2frames ;the same cursor speed on fast and slow computers while a key is held
+.drawline
+	ld ix,(currentpaneladdr)
+	ld de,(currentpanelpos)
+	jr drawfileline
+
+drawcursorline
+;ix = panel
+;de = panel position
+	ld a,(ix+PANEL.currentfileindex)
+drawfileline
+;a = file index, must be on the screen
+	ld c,a
+	sub (ix+PANEL.firstfiletoshow)
+	add a,d
+	ld d,a
+	ld b,1
+	jp printfilesinfos
+
+getcurrentpanelcursor
+	ld ix,(currentpaneladdr)
+	ld c,(ix+PANEL.currentfileindex)
+	ld b,(ix+PANEL.firstfiletoshow)
+	ret
 
 gopageup
 	ld ix,(currentpaneladdr)
