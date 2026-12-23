@@ -28,6 +28,7 @@ cleanupvars
 ;out: zf=0 so this function can be used as error handler
 	ld hl,playerwindowloading
 	ld (CUSTOMUIADDR),hl
+	call visualizerstop
 	xor a
 	ld (titlestr),a
 	ld (currentposition),a
@@ -83,6 +84,7 @@ playerinit
 	ld (xmfilebufferpage),a
 	ld a,(ix+GPSETTINGS.sharedpages+2)
 	ld (xmmirrorbufferpage),a
+	call visualizerinit
 	call cleanupvars
 	xor a
 	ld hl,initokstr
@@ -102,9 +104,6 @@ xmlinearperiodlookuppage=$+1
 xmamigaperiodlookuppage=$+1
 	ld e,0
 	OS_DELPAGE
-	ret
-
-playerredraw
 	ret
 
 musicload
@@ -151,6 +150,10 @@ musicload
 	xor a
 	ld (de),a
 .notitle
+	ld a,(xminfo.voicenum)
+	ld hl,xmplayer.channels+XMCHANNEL.visualizerlevel
+	ld de,XMCHANNEL
+	call visualizerstart
 	ld hl,playerwindowui
 	ld (CUSTOMUIADDR),hl
 	xor a
@@ -163,7 +166,8 @@ musicunload
 
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise
-	call xmplay
+	call visualizerdraw ;uses the time that would be spent waiting for the timer
+	call xmplay ;starts with the wait for the timer
 	ret z
 	ld a,(xmplayer.patterntableindex)
 	call updateprogress
@@ -179,6 +183,7 @@ musicplay
 	include "../_sdk/file.asm"
 	include "common/memorystream.asm"
 	include "common/opl4.asm"
+	include "common/barvisualizer.asm"
 	include "moonmod/common.asm"
 	include "moonmod/xm.asm"
 	include "progress.asm"
@@ -267,6 +272,7 @@ currentposition equ trackerstr+TRACKERNAMELENGTH+1
 xmfilebufferpage equ currentposition+1
 xmmirrorbufferpage equ xmfilebufferpage+1
 xmtempmemory equ xmmirrorbufferpage+1
+	assert XMMAXVOICES <= VISUALIZERMAXCHANNELS
 
 	org xmtempmemory
 xminfo XMINFO

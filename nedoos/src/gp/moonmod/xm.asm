@@ -257,6 +257,7 @@ outputvolume ds 1
 outputperiod ds 2
 trigger ds 1
 totallevel ds 1
+visualizerlevel ds 1 ;level of the bar and its events, see barvisualizer.asm; right after totallevel for visualizergetlimit
 targetpan ds 1
 pankeyon ds 1
 writtenwave ds 1
@@ -2818,6 +2819,12 @@ xmnewnote
 	ld (iy+XMCHANNEL.period),hl
 	ld (iy+XMCHANNEL.effectperiod),hl
 	ld (iy+XMCHANNEL.trigger),1
+;a dropped sample only stops the last note, its bar goes on falling
+	ld a,(iy+XMCHANNEL.sample+XMSAMPLE.wavenumber)
+	or a
+	jr z,.resetvibrato
+	set VISUALIZEREVENTBIT,(iy+XMCHANNEL.visualizerlevel)
+	set VISUALIZERNOTEBIT,(iy+XMCHANNEL.visualizerlevel)
 .resetvibrato
 	ld (iy+XMCHANNEL.multiretrigcount),1
 	xor a
@@ -4365,7 +4372,16 @@ xmupdatevoices
 	jr c,$+4
 .silent
 	ld a,0x7f
-	ld (iy+XMCHANNEL.totallevel),a
+	cp (iy+XMCHANNEL.totallevel)
+	jr z,.samelevel
+;envelopes change the volume often, but the bar only with bits 3-6, see visualizergetlimit
+	ld c,a
+	xor (iy+XMCHANNEL.totallevel)
+	ld (iy+XMCHANNEL.totallevel),c
+	and 0x78
+	jr z,.samelevel
+	set VISUALIZEREVENTBIT,(iy+XMCHANNEL.visualizerlevel)
+.samelevel
 	bit XMENVELOPEONBIT,(iy+XMCHANNEL.panenvelope+XMENVELOPESTATE.flags)
 	jr z,.period
 	ld de,XMCHANNEL.panenvelope-XMCHANNEL.volenvelope
@@ -4762,6 +4778,22 @@ xmautovibrato
 	ret
 .subtract
 	sub hl,de
+	ret
+
+visualizergetlimit
+;hl = address of the channel's visualizerlevel
+;out: c = level for its volume, 4 less for every 3 dB, that is 8 in the total level
+;keeps b, de, hl
+	dec hl
+	ld a,(hl)
+	inc hl
+	rrca
+	and 0x3c
+	sub VISUALIZERMAXLEVEL
+	jr c,$+3
+	xor a
+	neg
+	ld c,a
 	ret
 
 xmwritevoices

@@ -1317,12 +1317,6 @@ visualizergetlimit
 	ld c,a
 	ret
 
-isvisualizertimeup
-;out: cf=1 if the timer has fired
-	in a,(MOON_STAT)
-	rla
-	ret
-
 modwritevoices
 ;iy = channel data (MOD or S3M)
 ;a = channel count
