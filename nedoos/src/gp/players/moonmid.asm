@@ -1,5 +1,5 @@
 ; SPDX-License-Identifier: GPL-2.0-or-later
-; SMF player for ZXM-MoonSound (OPL4)
+; SMF and Recomposer (RCP) player for ZXM-MoonSound (OPL4)
 ; Ported to NedoOS by Zorba (2025-10-13); the headers in moonmid/ name the origins
 ; 2026-12-21: fixed and refactored in GP style by Claude Opus (Anthropic) in Claude Code
 ; License texts: LICENSES/ in the repository root
@@ -27,12 +27,7 @@ begin   PLAYERHEADER midiplayerwindowloading
 isfilesupported
 ;cde = file extension
 ;out: zf=1 if this player can handle the file and the sound hardware is available, zf=0 otherwise
-	ld a,'m'
-	cp c
-	ret nz
-	ld hl,'id'
-	sbc hl,de
-	ret
+	jp ismidfile
 
 cleanupvars
 ;out: zf=0 so this function can be used as error handler
@@ -123,7 +118,7 @@ musicplay
 	call nz,startvisualizertimer
 	ld a,(opl4tablespage)
 	SETPGC000
-	call smfplay
+	call midsongplay
 	ret z
 	call midupdateui
 	call visualizerdraw
@@ -131,7 +126,7 @@ musicplay
 	ret
 
 startvisualizertimer
-;smfplay plays one frame per call and never catches up, so drawing must not make a frame late: the OPL4 measures the time from
+;midsongplay plays one frame per call and never catches up, so drawing must not make a frame late: the OPL4 measures the time from
 ;the start of the frame, however long the notes take and whatever the CPU speed is
 	call opl4stoptimers ;clears the flag too
 	ld de,0x2104 ;start timer 1, its flag stays set when the time is up
@@ -159,6 +154,7 @@ isvisualizertimeup
 	include "moonmid/mnmid.asm"
 	include "progress.asm"
 	include "common/smf.asm"
+	include "common/rcp.asm"
 	include "common/decimal.asm"
 	include "common/barvisualizer.asm"
 
@@ -168,7 +164,10 @@ mmidload
 	ex de,hl
 	call memorystreamloadfile
 	ld hl,loadingerrorstr
-	call z,smfload
+	jr nz,.error
+	ld a,(opl4tablespage) ;rcpplayer is there
+	SETPGC000
+	call midsongload
 	jr nz,.error
 	call mmidinitchannels
 	call mmidinitvoices
@@ -185,7 +184,7 @@ mmidunload
 	call opl4mute
 	jp memorystreamfree
 
-	DEFINE MIDUIVOICES ;moonmid/ui.asm shows mmidvoicecount
+	define MIDUIVOICES ;moonmid/ui.asm shows mmidvoicecount
 	include "moonmid/ui.asm"
 
 	include "moonmid/pitch_table.asm"
@@ -209,6 +208,7 @@ tempmemorystart = $
 opl4tables
 	DISP 0xc000
 	include "moonmid/yrw801imap_robo.asm"
+opl4tablespagefree = $
 	ENT
 opl4tablesend
 end
@@ -235,3 +235,7 @@ midui MIDUI
 titlestr ds TITLELENGTH+1
 tempmemoryend
 	assert $ <= PLAYEREND ;ensure everything is within the player page
+
+	org opl4tablespagefree ;in the page of the instrument tables, behind them
+rcpplayer RCPPLAYER
+	assert $ <= 0x10000

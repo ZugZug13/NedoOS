@@ -15,7 +15,7 @@ smftitlebuffer equ titlestr
 smftitlelength equ TITLELENGTH
 MIDCHANNELS = 16
 
-;smfplay plays one frame per call and never catches up, so drawing must not make a frame late. The UART takes 1 mS for an event
+;midsongplay plays one frame per call and never catches up, so drawing must not make a frame late. The UART takes 1 mS for an event
 ;of 3 bytes at any CPU speed, that is most of the time of a busy frame, so events and bars share a limit
 MIDVISUALIZERLIMIT = 8 ;per frame, a bar that has to wait is drawn 1-3 frames later. 16 is too much without DIRECT_PRINTING
 	assert MIDVISUALIZERLIMIT <= 127 ;isvisualizertimeup.left is signed
@@ -101,18 +101,6 @@ cleanupvars
 	inc a
 	jp initprogress
 
-ismidfile
-;cde = file extension
-;out: zf=1 if .mod, zf=0 otherwise
-	ld a,'m'
-	cp c
-	ret nz
-	ld a,'i'
-	cp d
-	ret nz
-	ld a,'d'
-	cp e
-	ret
 
 playerinit
 ;ix = GPSETTINGS
@@ -633,6 +621,8 @@ getconfig
 	include "common/barvisualizer.asm"
 	include "progress.asm"
 	include "common/smf.asm"
+	define RCPSYSEX
+	include "common/rcp.asm"
 	include "common/decimal.asm"
 
 midinitport
@@ -684,7 +674,7 @@ resetandloadmidifile
 	pop de
 	call memorystreamloadfile
 	ld hl,loadingerrorstr
-	call z,smfload
+	call z,midsongload
 	ret z
 	ld (ERRORSTRINGADDR),hl
 	call turnturboon
@@ -720,7 +710,7 @@ midplay
 	YIELD
 	ld a,MIDVISUALIZERLIMIT
 	ld (isvisualizertimeup.left),a
-	call smfplay
+	call midsongplay
 	ret z
 	call midupdateui
 	call visualizerdraw
@@ -749,6 +739,7 @@ visualizerlabelstr ds VISUALIZERLABELSIZE
 isplayingmidfile ds 1
 smfinfo SMFINFO
 smfplayer SMFPLAYER
+rcpplayer RCPPLAYER
 ayspectrumregs AYSPECTRUMREGS
 ayspectrumbands ds AYSPECTRUMBANDSSIZE
 	align 256 ;midui.tempostr must not cross a page, see moonmid/ui.asm

@@ -4,11 +4,11 @@
 ;
 ; The player includes common/smf.asm, common/decimal.asm and common/muldiv.asm, reserves
 ; "midui MIDUI" in its uninitialised data, stores GPSETTINGS.drawcustomui in drawcustomui.callback at playerinit,
-; shows midiplayerwindowloading while loading, calls midprintinfo after smfload succeeded and midupdateui after
-; every smfplay that didn't end the song.
+; shows midiplayerwindowloading while loading, calls midprintinfo after midsongload succeeded and midupdateui after
+; every midsongplay that didn't end the song.
 ; For the bars it includes common/barvisualizer.asm, calls midstartvisualizer after midprintinfo and midmarknote for every note on.
 ; Its isvisualizertimeup has to clear the limit of the bar when it returns cf=0, hl is the address of the level.
-; With "DEFINE MIDUIVOICES" before the include the window also shows mmidvoicecount, the player's count of the
+; With "define MIDUIVOICES" before the include the window also shows mmidvoicecount, the player's count of the
 ; voices in use (at most OPL4MAXWAVECHANNELS).
 
 MIDUITEMPOFRAMES = 25 ;the tempo field is checked and redrawn at most this often
@@ -50,7 +50,12 @@ midprintinfo
 	ld a,(smfinfo.titlelength)
 	ld b,a
 	call masktitle
+	ld hl,midformatstr
 	ld a,(smfinfo.format)
+	cp SMFFORMATRCP
+	jr nz,$+5
+	ld hl,midrcpstr
+	ld (midformattext+CUSTOMUIPRINTTEXT.straddr),hl
 	add a,'0'
 	ld (midformatstr+3),a
 	ld de,midui.tracksstr
@@ -307,6 +312,7 @@ midformattextstr db "Format:",0
 midtrackstextstr db "Tracks:",0
 midtempotextstr db "Tempo:",0
 midformatstr db "SMF0",0
+midrcpstr db "RCP",0
 midsmptestr db "SMPTE",0
 midbpmstr db " BPM, "
 midbpmstrsize = $-midbpmstr
@@ -340,6 +346,7 @@ midinfowindowui
 	endif
 	CUSTOMUIPRINTTEXT ,10,15,midtrackstextstr
 	CUSTOMUIPRINTTEXT ,45,14,midtempotextstr
+midformattext
 	CUSTOMUIPRINTTEXT ,18,14,midformatstr
 midmodetext
 	CUSTOMUIPRINTTEXT ,255,255,0 ;at the cursor, after the format

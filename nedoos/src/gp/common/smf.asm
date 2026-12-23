@@ -6,6 +6,7 @@
 ; smfchannelevent - b = status 0x80-0xEF, c = data 1, d = data 2 (3-byte events only), e = channel, ix = track
 ; smfsysexbyte    - d = byte; F0 packets give their F0 first, F7 packets give only their data
 ; Both may clobber everything except ix; they must not touch the memory stream or the 0x8000 page.
+; common/rcp.asm uses the same two, and smfreset, smfsetdivision, smfsettempo and smfadvance from here.
 ; The player sets SMFMAXTRACKS (64 in the existing players), smftitlebuffer and smftitlelength (the buffer
 ; holds smftitlelength+1 bytes), and reserves "smfinfo SMFINFO" and "smfplayer SMFPLAYER" in its uninitialised data.
 ; smfload leaves the raw title in smftitlebuffer, zero-terminated, and an empty string when the file has none.
@@ -18,9 +19,11 @@ SMFMODEGM = 1
 SMFMODEGS = 2
 SMFMODEXG = 3
 
+SMFFORMATRCP = 3
+
 	struct SMFINFO
-format ds 1 ;0-2
-trackcount ds 1 ;1..SMFMAXTRACKS
+format ds 1 ;0-2, SMFFORMATRCP for the files of common/rcp.asm
+trackcount ds 1 ;1..SMFMAXTRACKS, in RCP files the tracks that send something
 division ds 2 ;the header word: ticks per quarter note, or SMPTE when bit 15 is set
 mode ds 1 ;SMFMODE*: GS or XG wins over GM, otherwise the first reset found
 tempo ds 3 ;microseconds per quarter note: the last tempo at tick 0 after smfload, then updated by playback
@@ -41,7 +44,7 @@ modepattern ds 2 ;prescan: smfmatchmode's position in smfmodepatterns, 0 = no ma
 tickcounter ds 4
 ticksperupdate ds 4
 ticksperqnoteXupdatelen ds 4
-stepremainder ds 3 ;ticksperqnoteXupdatelen mod tempo, carried from frame to frame by smfplay
+stepremainder ds 3 ;ticksperqnoteXupdatelen mod tempo, carried from frame to frame by smfadvance
 stepfraction ds 3 ;the carried remainder plus negtempo; a carry out of its 24 bits adds one more unit
 negtempo ds 3 ;2^24 - tempo
 tracks ds SMFTRACK*SMFMAXTRACKS
@@ -50,22 +53,7 @@ tracks ds SMFTRACK*SMFMAXTRACKS
 smfload
 ;the file is in the memory stream (memorystreamloadfile)
 ;out: zf=1 if ready to play, zf=0 and hl = error string otherwise
-	ld hl,smfplayer
-	ld de,smfplayer+1
-	ld bc,SMFPLAYER-1
-	ld (hl),0
-	ldir
-	ld hl,smfinfo
-	ld de,smfinfo+1
-	ld bc,SMFINFO-1
-	ld (hl),0
-	ldir
-	xor a
-	ld (smftitlebuffer),a
-	ld hl,SMFDEFAULTTEMPO%65536
-	ld (smfinfo.tempo),hl
-	ld a,SMFDEFAULTTEMPO/65536
-	ld (smfinfo.tempo+2),a
+	call smfreset
 	call memorystreamstart
 	ld b,smfheadersigsize
 	ld de,smfheadersig
@@ -92,15 +80,7 @@ smfload
 	sbc a,a
 	ret nz ;no tracks or more than SMFMAXTRACKS
 	memory_stream_read_2 b,c
-	ld (smfinfo.division),bc
-	ld de,SMFFRAMEuS
-	call uintmul16
-	add hl,hl : rl de
-	add hl,hl : rl de
-	add hl,hl : rl de
-	add hl,hl : rl de
-	ld (smfplayer.ticksperqnoteXupdatelen+0),hl
-	ld (smfplayer.ticksperqnoteXupdatelen+2),de
+	call smfsetdivision
 	call smfloadtracks
 	ld hl,smfunsupportedstr
 	ret nz
@@ -116,6 +96,40 @@ smfload
 	ld de,SMFDEFAULTTEMPO/65536
 	call smfsettempo
 	xor a
+	ret
+
+smfreset
+;clears smfplayer, smfinfo and the title, and sets smfinfo.tempo to the default
+	ld hl,smfplayer
+	ld de,smfplayer+1
+	ld bc,SMFPLAYER-1
+	ld (hl),0
+	ldir
+	ld hl,smfinfo
+	ld de,smfinfo+1
+	ld bc,SMFINFO-1
+	ld (hl),0
+	ldir
+	xor a
+	ld (smftitlebuffer),a
+	ld hl,SMFDEFAULTTEMPO%65536
+	ld (smfinfo.tempo),hl
+	ld a,SMFDEFAULTTEMPO/65536
+	ld (smfinfo.tempo+2),a
+	ret
+
+smfsetdivision
+;bc = ticks per quarter note
+;smfsettempo has to be called afterwards
+	ld (smfinfo.division),bc
+	ld de,SMFFRAMEuS
+	call uintmul16
+	add hl,hl : rl de
+	add hl,hl : rl de
+	add hl,hl : rl de
+	add hl,hl : rl de
+	ld (smfplayer.ticksperqnoteXupdatelen+0),hl
+	ld (smfplayer.ticksperqnoteXupdatelen+2),de
 	ret
 
 smfchecksignature
@@ -180,9 +194,8 @@ smfloadtracks
 	jp nz,.loop
 	ret
 
-smfplay
-;one frame: advances the tick counter and handles every due event
-;out: zf=1 when every track has ended, zf=0 otherwise
+smfadvance
+;advances the tick counter by one frame and updates the progress
 ;the step is the truncated quotient; the remainder adds up in stepfraction and gives one more unit (1/16 tick)
 ;whenever it reaches the tempo, so the average step is exact
 	ld hl,(smfplayer.stepfraction+0)
@@ -213,7 +226,12 @@ smfplay
 	ld (smfplayer.tickcounter+2),hl
 	ex de,hl
 	call smfgetprogress.ticks
-	call updateprogress
+	jp updateprogress
+
+smfplay
+;one frame: advances the tick counter and handles every due event
+;out: zf=1 when every track has ended, zf=0 otherwise
+	call smfadvance
 	ld ix,smfplayer.tracks
 	ld a,(smfinfo.trackcount)
 	ld b,a
