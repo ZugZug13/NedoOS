@@ -6,6 +6,9 @@ Supported formats:
  - mp3  NeoGS
  - mid  MoonSound, NeoGS rev.CM with VLSI VS1003/VS1033/VS1053 decoder chip,
         MIDI UART connected to AY port A.2 (e.g. MultiSound) or to YM2608
+ - rcp  MoonSound, MIDI UART (Recomposer files)
+ - r36  same as rcp
+ - sc5  same as rcp
  - ogg  NeoGS rev.CM with VLSI VS1053/VS1063 decoder chip
  - aac  NeoGS rev.CM with VLSI VS1033/VS1053/VS1063 decoder chip
  - vgm  AY, MoonSound (YM3526, YM3812, YMF262, YMF278B, Y8950 without ADPCM),
@@ -22,20 +25,21 @@ Supported formats:
  - s3m  MoonSound
  - xm   MoonSound
 
-You can choose the device for .mod and .mid files in the player's settings (O
-key), for example if you've got both GeneralSound and MoonSound installed in
-your computer. Moreover, you can turn off all players, which you're not using,
-to reduce application memory footprint. Check out the settings in bin\gp\gp.ini
-file. Note that MoonSound .mod player allows changing default panning of the
-channels, which may improve listening experience when using headphones.
+You can choose the device for .mod, .mid and .rcp files in the player's
+settings (O key), for example if you've got both GeneralSound and MoonSound
+installed in your computer. Moreover, you can turn off all players, which
+you're not using, to reduce application memory footprint. Check out the
+settings in bin\gp\gp.ini file. Note that MoonSound .mod player allows changing
+default panning of the channels, which may improve listening experience when
+using headphones.
 
 While MoonSound plays .mod, .s3m and .xm files, the player shows a volume bar
-for each channel. For .mid files there is a bar for each of the 16 MIDI
-channels, it shows how hard the notes are hit (velocity), not the volume of the
-channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc and .stp files, the
-player shows the spectrum of the music, low notes on the left. You can turn the
-bars off with the option Enable Visualizers in the player's settings, or with
-EnableVisualizers=0 in bin\gp\gp.ini
+for each channel. For .mid and .rcp files there is a bar for each of the 16
+MIDI channels, it shows how hard the notes are hit (velocity), not the volume
+of the channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc and .stp
+files, the player shows the spectrum of the music, low notes on the left. You
+can turn the bars off with the option Enable Visualizers in the player's
+settings, or with EnableVisualizers=0 in bin\gp\gp.ini
 
 ZXM-MoonSound firmware
 
@@ -96,6 +100,11 @@ formats is how notes are structured. Unfortunately, this player doesn't convert
 MIDI to SMF 0 automatically, so for NeoGS you'd have to convert MIDI files to
 SMF 0 offline using GN1:0 MIDI Converter (or a similar program)
 http://www.gnmidi.com/gn1to0.zip
+
+MoonSound and MIDI UART also play Recomposer files (.rcp, .r36, .sc5), NeoGS
+can't play them. A song that repeats endlessly is played twice, then it ends.
+Only the channels of MIDI port A are played. Songs written for Roland MT-32
+play with wrong instruments on other devices.
 
 Chips YM2151 and YM2608
 

@@ -4,7 +4,9 @@
 ; Plays RCP v2 files directly. midsongload and midsongplay pick the format, the player calls them instead of smfload and smfplay.
 ; Uses the tick counter, tempo, smfinfo and the backend calls of smf.asm, which has to be included too.
 ; The player reserves "rcpplayer RCPPLAYER" in its uninitialised data.
-; With "define RCPSYSEX" before the include the sysex commands are played too, otherwise they are ignored.
+; With "define RCPSYSEX" before the include the sysex commands are played too. Otherwise they are ignored except for the GS drum
+; channels, and the player provides:
+; smfdrumchannel - d = 0 for a melodic channel, otherwise a drum channel, e = channel; may clobber everything except ix
 ;
 ; The file has a header, then the tracks: a header of 44 bytes and events of 4 bytes (command, delay, two parameters).
 ; Tracks and events are always at offset 4*n+2, n is called position here: 16 bits are enough for files of 256 KB.
@@ -62,9 +64,9 @@ flags ds 1
 passbits ds 1 ;bit 0 for the outer loop and so on: 0 = the current pass has taken no time yet
 loopdepth ds 1 ;number of active loops
 loops ds RCPLOOP*RCPMAXLOOPS
-rolanddevice ds 2 ;device and model number, the four pairs are used only with RCPSYSEX (sjasmplus has no ifdef in a struct)
-rolandaddress ds 2 ;bit 7 of the first byte is set until the song sets an address
-yamahadevice ds 2
+rolanddevice ds 2 ;device and model number
+rolandaddress ds 2 ;with RCPSYSEX bit 7 of the first byte is set until the song sets an address
+yamahadevice ds 2 ;this pair and the next one are used only with RCPSYSEX (sjasmplus has no ifdef in a struct)
 yamahaaddress ds 2 ;as rolandaddress
 	ends
 	assert RCPTRACK.yamahaaddress-RCPTRACK.rolanddevice == 6 ;the codes 88-8F in the messages at rcprolandsysex are offsets from rolanddevice
@@ -650,14 +652,9 @@ rcpexecute
 	jr z,.setchannel
 	cp 0xe7
 	jr z,.settempo ;counts in silent tracks too
-	ifdef RCPSYSEX
 	and 0xf0
 	cp 0xd0
 	jp z,rcpdevicecommand ;these too
-	else
-	cp 0xdf
-	jp z,rcpcheckgs
-	endif
 	ld a,(ix+RCPTRACK.flags)
 .playmask=$+1 ;0 while rcpfindend runs
 	and RCPTRACKON
@@ -1064,11 +1061,11 @@ rcpcheckgs
 	ld (smfinfo.mode),a
 	ret
 
-	ifdef RCPSYSEX
 rcpdevicecommand
 ;ix = track, it can be silent
 ;b = command D0-DF, e = parameter 1, d = parameter 2
 ;D0, D1, DD and DF set the addresses of the track, D2, D3 and DE send data to them, DC sends a Roland message without an address
+;without RCPSYSEX only the GS message that turns a channel into a drum channel and back is recognized: DF, DD and DE
 	ld a,e
 	or d
 	ret m
@@ -1077,13 +1074,43 @@ rcpdevicecommand
 	jr z,.rolanddevice
 	cp 0xdd
 	jr z,.rolandaddress
+	ifdef RCPSYSEX
 	cp 0xd1
 	jr z,.yamahadevice
 	cp 0xd0
 	jr z,.yamahaaddress
+	endif
 	ld a,(rcpexecute.playmask)
 	and (ix+RCPTRACK.flags)
 	ret z
+	ifndef RCPSYSEX
+	ld a,b
+	cp 0xde
+	ret nz
+	ld a,(ix+RCPTRACK.rolanddevice+1)
+	cp RCPGSMODEL
+	ret nz
+;address 40 1n 15, the value is 0 for a melodic part or the number of the drum map
+	ld a,(ix+RCPTRACK.rolandaddress+0)
+	cp 0x40
+	ret nz
+	ld a,e
+	cp 0x15
+	ret nz
+	ld a,(ix+RCPTRACK.rolandaddress+1)
+	sub 0x10
+	cp 0x10
+	ret nc
+;part n = 0 is channel 10, 1-9 are channels 1-9, A-F are channels 11-16
+	cp 10
+	jr nc,.haschannel
+	dec a
+	jp p,.haschannel
+	ld a,9
+.haschannel
+	ld e,a
+	jp smfdrumchannel
+	else
 	ld a,b
 	ld c,0
 	ld hl,rcpmt32sysex
@@ -1107,12 +1134,14 @@ rcpdevicecommand
 	call rcpstartsysex
 	pop hl
 	jp rcpsendsysex
+	endif
 .rolanddevice
 	ld (ix+RCPTRACK.rolanddevice),de
 	jr rcpcheckgs
 .rolandaddress
 	ld (ix+RCPTRACK.rolandaddress),de
 	ret
+	ifdef RCPSYSEX
 .yamahadevice
 	ld (ix+RCPTRACK.yamahadevice),de
 	ret

@@ -130,6 +130,20 @@ smfsysexbyte
 ;moonmid ignores sysex
 	ret
 
+smfdrumchannel
+;d = 0 for a melodic channel, otherwise a drum channel, e = channel
+;notes that sound already keep their sound
+;keeps bc, d, ix, iy
+	mmid_channel_pointer
+	ld a,l
+	add a,MMIDCHANNEL.drumchannel
+	ld l,a
+	adc a,h
+	sub l
+	ld h,a
+	ld (hl),d
+	ret
+
 smfchannelevent
 ;b = status 0x80-0xef, c = data 1, d = data 2 (3-byte events), e = channel
 ;uses everything except ix
