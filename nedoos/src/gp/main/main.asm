@@ -1,6 +1,6 @@
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
-	include "playerdefs.asm"
+	include "players/playerdefs.asm"
 
 NUM_PLAYERS = 7
 SFN_SIZE = 13

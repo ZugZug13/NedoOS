@@ -1,34 +1,37 @@
-gp.com - Player for AY8910, GeneralSound, NeoGS, MoonSound/BomgeMoon, TurboSound,
-	MultiSound, a prototype sound card with two YM2151 chips and one YM2608
-	(see below for details).
+gp.com - Player for AY8910, GeneralSound, NeoGS, MoonSound/BomgeMoon,
+	TurboSound, MultiSound, a prototype sound card with two YM2151 chips
+	and one YM2608 (see below for details).
 
 Supported formats:
  - mp3  NeoGS
- - mid  NeoGS rev.CM with VLSI VS1003/VS1033/VS1053 decoder chip,
-        MIDI UART connected to AY port A.2 (e.g. MultiSound)
+ - mid  MoonSound, NeoGS rev.CM with VLSI VS1003/VS1033/VS1053 decoder chip,
+        MIDI UART connected to AY port A.2 (e.g. MultiSound) or to YM2608
  - ogg  NeoGS rev.CM with VLSI VS1053/VS1063 decoder chip
  - aac  NeoGS rev.CM with VLSI VS1033/VS1053/VS1063 decoder chip
- - vgm  AY, MoonSound (chips YM3526, YM3812, YMF262, YMF278B),
-	TurboSound FM (2x YM2203), YM2151, YM2608
+ - vgm  AY, MoonSound (YM3526, YM3812, YMF262, YMF278B, Y8950 without ADPCM),
+	TurboSound FM (2x YM2203, YM2612 without DAC, YM2608 without ADPCM),
+	2x YM2151, YM2608 (also YM2203, YM2612 without DAC, ADPCM of Y8950)
  - vgz  same as vgm
  - mwm  MoonSound
  - pt2  AY
  - pt3  AY, TurboSound (2x AY)
+ - ts   same as pt3
  - mod  MoonSound, GeneralSound/NeoGS (via soundcard firmware)
  - s3m  MoonSound
+ - xm   MoonSound
 
-You can turn off MoonSound .mod player if you've got both GeneralSound and 
-MoonSound installed in your computer. Moreover, you can turn off all players,
-which you're not using, to reduce application memory footprint. Check out the
-settings in bin\gp\gp.ini file. Note that MoonSound .mod player allows changing
-default panning of the channels, which may improve listening experience when
-using headphones.
+You can choose the device for .mod and .mid files in the player's settings (O
+key), for example if you've got both GeneralSound and MoonSound installed in
+your computer. Moreover, you can turn off all players, which you're not using,
+to reduce application memory footprint. Check out the settings in bin\gp\gp.ini
+file. Note that MoonSound .mod player allows changing default panning of the
+channels, which may improve listening experience when using headphones.
 
-While MoonSound plays .mod, .s3m and .xm files, the player shows a volume bar for
-each channel. While AY8910 or TurboSound plays .pt2 and .pt3 files, it shows the
-spectrum of the music, low notes on the left. You can turn the bars off with the
-option Enable Visualizers in the player's settings, or with EnableVisualizers=0 in
-bin\gp\gp.ini
+While MoonSound plays .mod, .s3m and .xm files, the player shows a volume bar
+for each channel. While AY8910 or TurboSound plays .pt2 and .pt3 files, it
+shows the spectrum of the music, low notes on the left. You can turn the bars
+off with the option Enable Visualizers in the player's settings, or with
+EnableVisualizers=0 in bin\gp\gp.ini
 
 ZXM-MoonSound firmware
 
@@ -43,12 +46,12 @@ Firmware 1.01 is fully backwards compatible with 1.0.
 
 If you're running NedoOS on a hardware other than ZX-Evolution (e.g. ATM), 
 you can get OPL4 working with the firmware 1.0. You'd need to recompile the
-player changing MOON_WREG = 0xc2 to MOON_WREG = 0x7e in moonsound.asm
+player changing MOON_WREG = 0xc2 to MOON_WREG = 0x7e in common\moonsound.asm
 
-Please set parameter value BomgeMoon=1 in the config file bin\gp\gp.ini
-if you have OPL3-only sound card, such as BomgeMoon. This prevents
-the player from trying to detect OPL4 ports, which are unavailable on 
-your sound card.
+Please turn on the option OPL3-only Device (BomgeMoon) in the player's
+settings, or set parameter value BomgeMoon=1 in the config file bin\gp\gp.ini,
+if you have OPL3-only sound card, such as BomgeMoon. This prevents the player
+from trying to detect OPL4 ports, which are unavailable on your sound card.
 
 Wavekits for MoonBlaster modules (.mwm)
 
@@ -75,22 +78,25 @@ http://svn.zxevo.ru/listing.php?repname=ngs&path=%2Fpcad%2FSolegstar%2F
 Playing MIDI
 
 If you can't hear music via MIDI UART connection or you only hear single
-notes, you can try setting variable MidiUartDelayOverride in bin\gp\gp.ini
+notes, turn on the option MIDI UART at 3.5Mhz CPU in the player's settings. If
+that doesn't help, turn it off and try setting variable MidiUartDelayOverride
+in bin\gp\gp.ini
 By default, the player selects value of UART delay automatically depending on
 CPU speed, but there can be inaccuracies leading to incorrect transfer rate
 different from the 31250 baud required by MIDI protocol.
 
+MoonSound and MIDI UART play SMF 0 and SMF 1 files without conversion.
 VLSI codecs only support MIDI format 0 (SMF 0) because SMF 1 and SMF 2 can't
 be streamed and must be preloaded entirely. The main difference between these
 formats is how notes are structured. Unfortunately, this player doesn't convert
-MIDI to SMF 0 automatically, so you'd have to convert MIDI files to SMF 0 
-offline using GN1:0 MIDI Converter (or a similar program)
+MIDI to SMF 0 automatically, so for NeoGS you'd have to convert MIDI files to
+SMF 0 offline using GN1:0 MIDI Converter (or a similar program)
 http://www.gnmidi.com/gn1to0.zip
 
 Chips YM2151 and YM2608
 
-This player supports a prototype sound card with two YM2151 chips and one YM2608.
-Port map:
+This player supports a prototype sound card with two YM2151 chips and one
+YM2608. Port map:
 
 -------------------------------------------------------------------------------
 !      Port Address     !          Write            !          Read           !
@@ -105,9 +111,9 @@ Port map:
 !          F7C1         ! Data to ADPCM/FM YM2608   ! ADPCM data from YM2608  |
 -------------------------------------------------------------------------------
 
-The addresses of all ports can be easily changed. The address values are defined in 
-the files common\opm.asm and common\opna.asm. The code is written with the assumption
-that the values can be arbitrary.
+The addresses of all ports can be easily changed. The address values are
+defined in the files common\opm.asm and common\opna.asm. The code is written
+with the assumption that the values can be arbitrary.
 
 Collections of chiptunes and tracker music
 
