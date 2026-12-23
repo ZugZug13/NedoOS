@@ -204,6 +204,7 @@ drawverticalbar
 ;b = width
 ;a = new height in half blocks
 ;c = height on the screen, must be different
+;out: zf=1 if nothing was drawn because GP is in background. The version with OS calls can't tell, it always returns zf=0
 	ld h,a
 	cp c
 	jr c,.falling
@@ -287,6 +288,7 @@ drawverticalbar
 	jr nz,.rowloop
 	pop af
 	SETPGC000
+	or 1 ;zf=0
 	ret
 
 	else
@@ -318,6 +320,7 @@ drawverticalbar
 	dec h
 	dec c
 	jr nz,.rowloop
+	inc c ;zf=0
 	ret
 
 	endif

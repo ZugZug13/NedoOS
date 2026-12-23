@@ -8,9 +8,13 @@
 ;   VISUALIZEREVENTBIT and VISUALIZERNOTEBIT when a note starts. A note that stops is a volume change to 0
 ; - define visualizergetlimit, it returns the level for the current volume of a channel. It is called only after events
 ; - define isvisualizertimeup, it tells when there is no time left for drawing
+; - define visualizerlabelstr, the text in the lower right corner of the window, and VISUALIZERLABELLENGTH
 ; - call visualizerinit at init, visualizerstart when a song is ready, visualizerstop when it is unloaded, and visualizerdraw
 ;   on every tick, before waiting for the next one
-; GP calls playerredraw every time after it draws the player window.
+; GP calls playerredraw every time after it draws the player window, also when a song is ready and when the focus returns.
+;
+; visualizerdraw.isvisible is 0 while GP is in background. visualizerdraw notices that when it has to change a bar, playerredraw
+; sets it again. Players that calculate their levels, see ayspectrumupdate in pt3.asm, don't have to do it while it is 0.
 ;
 ; GP draws the window with drawcustomui and the bars with drawverticalbar. The colors belong to the rows and are set
 ; once, by the static UI.
@@ -108,6 +112,8 @@ visualizerstart
 	ld (visualizerui.sideshadow+CUSTOMUIVERTICALLINE.posx),a
 	dec a
 	ld (visualizerdraw.endposition),a
+	sub VISUALIZERLABELLENGTH+1
+	ld (visualizerui.label+CUSTOMUIPRINTTEXT.posx),a
 .isenabled=$+1
 	ld a,0
 	ld (visualizerdraw.isactive),a
@@ -123,6 +129,7 @@ playerredraw
 	ld a,(visualizerdraw.isactive)
 	or a
 	ret z
+	ld (visualizerdraw.isvisible),a
 	ld ix,visualizerui
 .drawcustomui=$+1
 	call 0
@@ -225,21 +232,29 @@ visualizerdraw
 	ld b,0
 	ld a,l
 .drawverticalbar=$+1
-	call 0
+	call 0 ;out: zf=1 if GP is in background
+	jr z,.background
 .drawn
 	pop hl
 	pop de
 	pop bc
 	jr .nextchannel
+.background
+	xor a
+	ld (.isvisible),a
+	jr .drawn
 .silent
 	ld (hl),a
 	jr .nextchannel
+.isvisible db 0
 
 visualizerui
 ;visualizerstart sets the columns and widths
 	CUSTOMUISETCOLOR ,COLOR_PANEL
 .window
 	CUSTOMUIDRAWWINDOW ,0,VISUALIZER_WINDOW_Y,0,VISUALIZER_ROWS
+.label
+	CUSTOMUIPRINTTEXT ,0,VISUALIZER_WINDOW_Y+VISUALIZER_ROWS+1,visualizerlabelstr
 	CUSTOMUISETCOLOR ,0x4a ;red
 .row1
 	CUSTOMUISEPARATOR ,0,VISUALIZER_WINDOW_Y+1,0,' ',' ',' '
@@ -263,8 +278,9 @@ visualizerui
 visualizerinit
 visualizerstart
 visualizerstop
-visualizerdraw
 playerredraw
+visualizerdraw
 	ret
+.isvisible db 0
 
 	endif

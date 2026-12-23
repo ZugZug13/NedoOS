@@ -1,5 +1,6 @@
 ; ProTracker modules player for AY8910/TurboSound
 ; Player for MIDI UART connected to AY/YM2608 IOA port bit 2 (e.g. ZX MultiSound)
+; LLM-generated code: the spectrum visualizer (ayspectrum*) was written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -13,6 +14,38 @@ SMFMAXTRACKS = 64
 smftitlebuffer equ titlestr
 smftitlelength equ TITLELENGTH
 MIDCHANNELS = 16
+
+AYSPECTRUMBANDS = 24 ;3 per octave, 27 Hz..7 kHz with an AY clock of 1.75 MHz
+AYSPECTRUMSPAREBANDS = 8 ;above the last band, not shown, they take the harmonics so that nothing has to be checked
+	assert AYSPECTRUMBANDS <= VISUALIZERMAXCHANNELS
+
+;All levels must be even: a bar that is held falls by one level and rises again on every update, with a level of 4*n+1 its height
+;would change each time
+AYSPECTRUMNOISESLOPE = 2 ;levels per band
+	assert AYSPECTRUMNOISESLOPE == 2 || AYSPECTRUMNOISESLOPE == 4 ;even, and .noisedownloop has to end at level 0
+	assert VISUALIZERMAXLEVEL/AYSPECTRUMNOISESLOPE <= 18 ;.noisedownloop doesn't check for the first band, noise is loudest in band 18 or above
+
+	struct AYSPECTRUMBAND
+limit ds 1 ;level calculated from the registers
+level ds 1 ;level of the bar and its events, see barvisualizer.asm; right after limit for visualizergetlimit
+	ends
+	assert AYSPECTRUMBAND == 2 ;the code steps through the bands with inc hl and add a,a
+
+AYSPECTRUMUPDATES = 4 ;the songs mostly repeat their sounds after 2, 3 or 4 frames
+	assert AYSPECTRUMUPDATES == 4 ;.eventloop divides by 4
+
+AYSPECTRUMHISTORY = AYSPECTRUMBAND*(AYSPECTRUMBANDS+AYSPECTRUMSPAREBANDS) ;offset of the levels of the previous updates, the newest first for each band
+AYSPECTRUMBANDSSIZE = AYSPECTRUMHISTORY+AYSPECTRUMBANDS*(AYSPECTRUMUPDATES-1)
+	assert AYSPECTRUMBANDSSIZE <= 256 ;ayspectrumstart clears with the high byte of the size
+
+	struct AYSPECTRUMREGS ;in the order of the chip
+toneperiods ds 6
+noiseperiod ds 1
+mixer ds 1
+volumes ds 3
+envelopeperiod ds 2
+envelopeshape ds 1
+	ends
 
 	org PLAYERSTART
 
@@ -57,6 +90,7 @@ isfilesupported
 
 cleanupvars
 ;out: zf=0 so this function can be used as error handler
+	call visualizerstop
 	xor a
 	ld (titlestr),a
 	inc a
@@ -88,6 +122,7 @@ playerinit
 	ld (musicunload.idlemusichook),hl
 	ld hl,(ix+GPSETTINGS.drawcustomui)
 	ld (drawcustomui.callback),hl
+	call visualizerinit
 	call initmidi
 	call cleanupvars
 	ld hl,initokstr
@@ -119,9 +154,6 @@ initmidi
 	ret
 
 playerdeinit
-	ret
-
-playerredraw
 	ret
 
 musicload
@@ -166,6 +198,7 @@ playerpage=$+1
 	OS_SETMUSIC
 	xor a
 	ld (isplayingmidfile),a
+	call ayspectrumstart
 	ld a,(is_ts)
 	or a
 	ld hl,DEVICE_AY_MASK
@@ -193,6 +226,13 @@ musicplay
 	or a
 	jp nz,midplay
 	YIELD
+	ld a,(visualizerdraw.isvisible)
+	or a
+	jr z,.nospectrum
+	ld a,(is_ts)
+	call ayspectrumupdate
+	call visualizerdraw
+.nospectrum
 	ld a,(SETUP)
 	and 2
 	ld a,(VARS1+VRS.CurPos)
@@ -200,6 +240,296 @@ musicplay
 	ld a,(SETUP)
 	cpl
 	and 128
+	ret
+
+visualizergetlimit
+;hl = address of the level of a bar, its limit is the byte before
+;out: c = level for the bar, 0..VISUALIZERMAXLEVEL
+;keeps b, de, hl
+	dec hl
+	ld c,(hl)
+	inc hl
+	ret
+
+isvisualizertimeup
+;out: cf=0, the interrupt plays the music, so drawing can take as long as it needs
+	or a
+	ret
+
+ayspectrumstart
+	ld hl,ayspectrumbands
+	ld de,ayspectrumbands+1
+	ld bc,AYSPECTRUMBANDSSIZE-1
+	ld (hl),b
+	ldir
+	ld a,AYSPECTRUMBANDS
+	ld hl,ayspectrumbands+AYSPECTRUMBAND.level
+	ld de,AYSPECTRUMBAND
+	jp visualizerstart
+
+ayspectrumupdate
+;calculates the bands from the registers of the AY and sets events for those that are higher than their bars
+;most songs switch their channels between several sounds every frame or two, so the bars show the average of a few updates,
+;otherwise all these sounds would look loud and continuous
+;a = 0 for a single AY, other values for TurboSound
+	ld hl,ayspectrumbands+AYSPECTRUMBAND.limit
+	ld de,AYSPECTRUMBAND
+	ld b,AYSPECTRUMBANDS
+	ld (hl),d
+	add hl,de
+	djnz $-2
+	or a
+	jr z,.singleay
+	ld a,0xfe
+	call .addturbosoundchip
+	ld a,0xff
+	call .addturbosoundchip
+	jr .setevents
+.addturbosoundchip
+	ld bc,0xfffd
+	out (c),a
+	jr ayspectrumadd
+.singleay
+	call ayspectrumadd ;doesn't select a chip, the PT3 player doesn't either, so it can be any of the two
+.setevents
+	ld hl,ayspectrumbands
+	ld de,ayspectrumbands+AYSPECTRUMHISTORY
+	ld b,AYSPECTRUMBANDS
+.eventloop
+	push bc
+	ld c,(hl)
+	ex de,hl
+	ld a,c
+	ld b,AYSPECTRUMUPDATES-1
+.historyloop
+;a = sum, c = level that moves into the history
+	add a,(hl)
+	push af
+	ld a,(hl)
+	ld (hl),c
+	ld c,a
+	pop af
+	inc hl
+	djnz .historyloop
+	ex de,hl
+	rrca
+	rrca
+	and 0x3e ;sum/4, levels must be even, see AYSPECTRUMNOISESLOPE
+	ld (hl),a
+	ld c,a
+	inc hl
+	ld a,(hl)
+	cp c
+	jr nc,.nextband
+	or (1<<VISUALIZEREVENTBIT)|(1<<VISUALIZERNOTEBIT)
+	ld (hl),a
+.nextband
+	inc hl
+	pop bc
+	djnz .eventloop
+	ret
+
+ayspectrumadd
+;adds the sound of the selected chip to the bands, the loudest source in a band wins:
+;- tone: its frequency and the harmonics 3, 5 and 7 of a square wave
+;- noise: loudest at half the clock of the noise generator, quieter in the bands below and above
+;- envelope: full volume, and a tone too if it repeats fast enough, this is how AY basses are made
+;channels without tone and noise are silent, unless they use the envelope
+;the interrupt can select another register between the two port accesses, this gives one wrong picture at most and doesn't
+;affect the music
+	ld hl,ayspectrumregs
+	ld bc,0xfffd
+	xor a
+.readloop
+	out (c),a
+	in e,(c)
+	ld (hl),e
+	inc hl
+	inc a
+	cp AYSPECTRUMREGS
+	jr nz,.readloop
+;the unused bits can have any value, YM chips return what was written
+	ld hl,ayspectrumregs+AYSPECTRUMREGS.toneperiods
+	ld de,ayspectrumregs+AYSPECTRUMREGS.volumes
+	ld a,(ayspectrumregs+AYSPECTRUMREGS.mixer)
+	ld c,a ;bit 0 = tone, bit 3 = noise of the current channel, 0 means on
+	ld b,3
+	ld ix,0 ;ixh = 1 if a channel uses the envelope, ixl = level of the loudest noise
+.channelloop
+	ld a,(de)
+	inc de
+	and 0x1f
+	sub 7
+	jr c,.nextchannel ;too quiet for a bar
+	jr z,.nextchannel
+	cp 16-7
+	jr c,.hasvolume
+	ld ixh,1
+	ld a,15-7
+.hasvolume
+	add a,a ;a volume step is 3 dB, the same as 4 levels
+	add a,a
+	bit 3,c
+	jr nz,.nonoise
+	cp ixl
+	jr c,.nonoise
+	ld ixl,a
+.nonoise
+	bit 0,c
+	jr nz,.nextchannel
+	push bc
+	push de
+	push hl
+	ld e,a
+	ld a,(hl)
+	inc hl
+	ld h,(hl)
+	ld l,a
+	add hl,hl ;drops the unused bits
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	call ayspectrumaddtone
+	pop hl
+	pop de
+	pop bc
+.nextchannel
+	inc hl
+	inc hl
+	rrc c
+	djnz .channelloop
+;noise
+	ld a,ixl
+	or a
+	jr z,.noisedone
+	ld a,(ayspectrumregs+AYSPECTRUMREGS.noiseperiod)
+	and 0x1f
+	ld l,a
+	ld h,0
+	add hl,hl ;half the clock of the noise generator
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	add hl,hl
+	call ayspectrumgetband
+	jr c,$+4
+	ld a,AYSPECTRUMBANDS-1
+	call ayspectrumgetaddress
+	push hl
+	ld a,ixl
+.noisedownloop
+	cp (hl)
+	jr c,$+3
+	ld (hl),a
+	dec hl
+	dec hl
+	sub AYSPECTRUMNOISESLOPE
+	jr nz,.noisedownloop
+	pop hl
+	ld a,ixl
+	ld b,AYSPECTRUMSPAREBANDS
+.noiseuploop
+	inc hl
+	inc hl
+	sub AYSPECTRUMNOISESLOPE
+	jr z,.noisedone
+	cp (hl)
+	jr c,$+3
+	ld (hl),a
+	djnz .noiseuploop
+.noisedone
+;envelope
+	dec ixh
+	ret nz
+	ld a,(ayspectrumregs+AYSPECTRUMREGS.envelopeshape)
+	and %1011
+	sub %1000
+	ret c ;the shapes 0-7 don't repeat
+	rra
+	ret c ;the odd ones don't either
+	ld b,a ;1 = up and down, twice as long as the sawtooth
+	ld hl,(ayspectrumregs+AYSPECTRUMREGS.envelopeperiod)
+	ld a,h
+	or a
+	ret nz ;below the first band, it's heard as tremolo
+	ld h,l ;a sawtooth is as long as a tone with 16 times the period
+	ld l,a
+	dec b
+	jr nz,.sawtooth
+	add hl,hl
+	ret c
+.sawtooth
+	ld e,VISUALIZERMAXLEVEL
+	jp ayspectrumaddtone
+
+ayspectrumgetband
+;hl = tone period*16
+;out: cf=1, a = band. cf=0 if the frequency is above the last band
+;keeps de
+	ld a,-3
+	ld b,AYSPECTRUMBANDS/3
+.octaveloop
+	add a,3
+	add hl,hl
+	jr c,.hasoctave
+	djnz .octaveloop
+	ret
+.hasoctave
+	ld b,a
+	ld a,h ;the period is 1+h/256 times the shortest one of the octave
+	cp 151 ;2^(2/3)
+	jr nc,.hasband
+	inc b
+	cp 67 ;2^(1/3)
+	jr nc,.hasband
+	inc b
+.hasband
+	ld a,b
+	scf
+	ret
+
+ayspectrumgetaddress
+;a = band
+;out: hl = address of its limit
+	add a,a
+	add a,ayspectrumbands%256
+	ld l,a
+	adc a,ayspectrumbands/256
+	sub l
+	ld h,a
+	ret
+
+ayspectrumaddtone
+;hl = tone period*16
+;e = level
+	call ayspectrumgetband
+	ret nc ;hardly audible, and players use such periods to hear only the envelope
+	call ayspectrumgetaddress
+	ld a,e
+	cp (hl)
+	jr c,$+3
+	ld (hl),a
+	ld bc,5*AYSPECTRUMBAND ;harmonic 3, -9.5 dB
+	add hl,bc
+	sub 12
+	ret c
+	cp (hl)
+	jr c,$+3
+	ld (hl),a
+	ld c,2*AYSPECTRUMBAND ;harmonic 5, -14 dB
+	add hl,bc
+	sub 20-12
+	ret c
+	cp (hl)
+	jr c,$+3
+	ld (hl),a
+	inc hl ;harmonic 7, -17 dB
+	inc hl
+	sub 24-20
+	ret c
+	cp (hl)
+	ret c
+	ld (hl),a
 	ret
 
 findts
@@ -275,6 +605,7 @@ getconfig
 	include "common/memorystream.asm"
 	include "common/muldiv.asm"
 	include "common/turbo.asm"
+	include "common/barvisualizer.asm"
 	include "progress.asm"
 	include "common/smf.asm"
 	include "common/decimal.asm"
@@ -368,6 +699,9 @@ initokstr
 	db "OK\r\n",0
 playernamestr
 	db "ProTracker/MIDI UART",0
+visualizerlabelstr
+	db "Spectrum",0
+VISUALIZERLABELLENGTH = $-visualizerlabelstr-1
 pt3playerwindowui
 	PROGRESSIVEPLAYERWINDOWTEMPLATE titlestr,musicprogress+1
 pt2playerwindowui
@@ -378,6 +712,9 @@ titlestr ds TITLELENGTH+1
 isplayingmidfile ds 1
 smfinfo SMFINFO
 smfplayer SMFPLAYER
+ayspectrumregs AYSPECTRUMREGS
+ayspectrumbands ds AYSPECTRUMBANDSSIZE
+	align 256 ;midui.tempostr must not cross a page, see moonmid/ui.asm
 midui MIDUI
 
 	assert $ <= PLAYEREND ;ensure everything is within the player page

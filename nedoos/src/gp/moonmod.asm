@@ -285,6 +285,9 @@ kbytestr db "KB",0
 
 playernamestr
 	db "MoonSound S3M/MOD",0
+visualizerlabelstr
+	db "Channels",0
+VISUALIZERLABELLENGTH = $-visualizerlabelstr-1
 outofmemorystr
 	db "Out of memory!",0
 initokstr
