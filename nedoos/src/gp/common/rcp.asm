@@ -1,6 +1,12 @@
 ; Recomposer (RCP, R36, SC5) core for the GP MIDI players, next to common/smf.asm
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
+; References for the file format and the playback rules:
+; RCPFormat.txt and rcp2mid.c by Valley Bell, https://github.com/ValleyBell/MidiConverters
+; STed2 (2002-10-19), rcptomid.c by Daisuke Nagano, http://sted2.sourceforge.net/
+; TiMidity++, rcp.c by Masanao Izumo, http://timidity.sourceforge.net/
+; They disagree in some details. The output was compared with the MIDI files that rcp2mid and STed2 make of the same songs.
+;
 ; Plays RCP v2 files directly. midsongload and midsongplay pick the format, the player calls them instead of smfload and smfplay.
 ; Uses the tick counter, tempo, smfinfo and the backend calls of smf.asm, which has to be included too.
 ; The player reserves "rcpplayer RCPPLAYER" in its uninitialised data.
@@ -552,8 +558,9 @@ rcpplaytrack
 	call .isdue
 	jp m,.release
 	call rcpseek
-.eventloop
 	ld de,(ix+RCPTRACK.nexttick)
+.eventloop
+;de = tick of the next event
 	call rcprelease
 	call rcpexecute
 	bit RCPTRACKENDEDBIT,(ix+RCPTRACK.flags)
@@ -564,12 +571,11 @@ rcpplaytrack
 	ld de,(rcpplayer.nowtick)
 	jr rcprelease
 .isdue
-;out: sf=0 if the next event is due
+;out: de = tick of the next event, sf=0 if it is due
+	ld de,(ix+RCPTRACK.nexttick)
 	ld hl,(rcpplayer.nowtick)
-	ld a,l
-	sub (ix+RCPTRACK.nexttick+0)
-	ld a,h
-	sbc a,(ix+RCPTRACK.nexttick+1)
+	or a
+	sbc hl,de
 	ret
 
 rcprelease
@@ -580,7 +586,6 @@ rcprelease
 	ld a,h
 	or a
 	ret z
-	push hl
 	inc hl
 	inc hl
 	ld a,e
@@ -588,9 +593,11 @@ rcprelease
 	inc hl
 	ld a,d
 	sbc a,(hl)
-	pop hl
 	ret m
 	push de
+	dec hl
+	dec hl
+	dec hl
 ;move the note to the list of unused ones
 	ld bc,(rcpplayer.freenotes)
 	ld (rcpplayer.freenotes),hl
@@ -615,14 +622,16 @@ rcprelease
 rcpexecute
 ;ix = track, the memory stream is at its next event
 ;handles the event and moves on to the next one
-	ld hl,(ix+RCPTRACK.position)
-	ld de,(ix+RCPTRACK.endposition)
-	or a
-	sbc hl,de
-	jp nc,.endtrack
-	add hl,de
-	inc hl
-	ld (ix+RCPTRACK.position),hl
+	ld a,(ix+RCPTRACK.position+0)
+	cp (ix+RCPTRACK.endposition+0)
+	jr nz,.hasevent
+	ld a,(ix+RCPTRACK.position+1)
+	cp (ix+RCPTRACK.endposition+1)
+	jp z,.endtrack
+.hasevent
+	inc (ix+RCPTRACK.position+0)
+	jr nz,$+5
+	inc (ix+RCPTRACK.position+1)
 	ld hl,(memorystreamcurrentaddr)
 	ld b,(hl)
 	inc hl
@@ -648,6 +657,8 @@ rcpexecute
 .nodelay
 ;hl = tick of the event
 	ld a,b
+	or a
+	jp p,rcpnote
 	cp 0xe6
 	jr z,.setchannel
 	cp 0xe7
@@ -660,8 +671,6 @@ rcpexecute
 	and RCPTRACKON
 	ret z
 	ld a,b
-	or a
-	jp p,rcpnote
 	sub 0xe1
 	cp 2
 	jr c,.setprogram
@@ -756,6 +765,9 @@ rcpsend
 rcpnote
 ;ix = track
 ;hl = tick, b = key, e = length, d = velocity
+	ld a,(rcpexecute.playmask)
+	and (ix+RCPTRACK.flags)
+	ret z
 	ld a,d
 	dec a
 	cp 127
@@ -791,9 +803,9 @@ rcpnote
 	inc hl
 	inc hl
 	ld a,(hl)
-	inc hl
 	cp b
 	jr nz,.nextnote
+	inc hl
 	ld a,(hl)
 	cp c
 .nextnote
