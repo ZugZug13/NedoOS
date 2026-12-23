@@ -16,6 +16,8 @@ gp.com - Проигрыватель для AY8910, GeneralSound, NeoGS, MoonSound/BomgeMoon,
  - pt2  AY
  - pt3  AY, TurboSound (2x AY)
  - ts   аналогично pt3
+ - stc  AY
+ - stp  AY
  - mod  MoonSound, GeneralSound/NeoGS (через прошивку карты)
  - s3m  MoonSound
  - xm   MoonSound
@@ -31,9 +33,9 @@ bin\gp\gp.ini файле. Плеер .mod под Moonsound позволяет также настраивать
 При проигрывании .mod, .s3m и .xm через MoonSound плеер показывает уровни
 громкости каналов. При проигрывании .mid он показывает для каждого из 16
 каналов MIDI, с какой силой взяты ноты (velocity), а не громкость канала. При
-проигрывании .pt2 и .pt3 через AY8910 или TurboSound он показывает спектр
-музыки, низкие ноты слева. Их можно отключить опцией Enable Visualizers в
-настройках плеера или параметром EnableVisualizers=0 в bin\gp\gp.ini
+проигрывании .pt2, .pt3, .stc и .stp через AY8910 или TurboSound он показывает
+спектр музыки, низкие ноты слева. Их можно отключить опцией Enable Visualizers
+в настройках плеера или параметром EnableVisualizers=0 в bin\gp\gp.ini
 
 Прошивка ZXM-MoonSound
 

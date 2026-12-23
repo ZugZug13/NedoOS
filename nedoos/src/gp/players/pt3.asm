@@ -1,4 +1,4 @@
-; ProTracker modules player for AY8910/TurboSound
+; ProTracker and Sound Tracker (STC, STP) modules player for AY8910/TurboSound
 ; Player for MIDI UART connected to AY/YM2608 IOA port bit 2 (e.g. ZX MultiSound)
 ; LLM-generated code: the spectrum visualizer (ayspectrum*) was written by Claude Opus (Anthropic) in Claude Code
 
@@ -72,10 +72,13 @@ isfilesupported
 	sbc hl,de
 	jr z,.tsmodule
 .checkpt
-	cp 'p'
-	ret nz
 	ld a,d
 	cp 't'
+	ret nz
+	ld a,c
+	cp 's'
+	jr z,.checkst
+	cp 'p'
 	ret nz
 	ld a,e
 	cp '2'
@@ -84,6 +87,13 @@ isfilesupported
 	ld hl,pt2playerwindowui
 	ld (CUSTOMUIADDR),hl
 	ret
+.checkst
+	ld a,e
+	cp 'c'
+	jr z,.tsmodule
+	cp 'p'
+	ret nz
+	jr .tsmodule
 .checkpt3
 	cp '3'
 	ret nz
@@ -166,7 +176,10 @@ musicload
 	ld hl,DEVICE_MIDI_UART_MASK
 	xor a
 	ret
-.ptfile	ex de,hl
+.ptfile
+	ld a,e
+	ld (fileformat),a
+	ex de,hl
 	call openstream_file
 	or a
 	jp nz,cleanupvars
@@ -182,15 +195,32 @@ pageC000=$+1
 	push hl
 	call closestream_file
 	pop ix
+fileformat=$+1 ;last letter of the file extension
+	ld a,0
+	ld hl,stcinit
+	cp 'c'
+	jr z,.stmodule
+	ld hl,stpinit
+	cp 'p'
+	jr nz,.ptmodule
+.stmodule
+	call stinit
+	ld hl,stplay
+	jr c,.startmusic
+	ld hl,loadingerrorstr
+	ld (ERRORSTRINGADDR),hl
+	jp cleanupvars
+.ptmodule
 	call getconfig
 	ld (SETUP),a
 	ld de,MDLADDR
 	add hl,de
 	ex hl,de
 	call INIT
+	ld hl,PLAY
+.startmusic
 playerpage=$+1
 	ld a,0
-	ld hl,PLAY
 	OS_SETMUSIC
 	xor a
 	ld (isplayingmidfile),a
@@ -578,7 +608,20 @@ getconfig
 .ispt3
 	ld a,(MDLADDR+101)
 	call setprogressdelta
-;set title
+	ld de,MDLADDR+30
+	ld b,68
+	call settitle
+	call findts
+	ld a,%00010001 ;2xPT3
+	ret z
+	ld a,%00100001 ;PT3
+	ret
+
+settitle
+;de = text
+;b = its length
+	push bc
+	push de
 	ld hl,titlestr
 	ld de,titlestr+1
 	ld bc,TITLELENGTH-1
@@ -587,8 +630,9 @@ getconfig
 	xor a
 	ld (de),a
 	ld hl,titlestr-1
-	ld de,MDLADDR+30
-	ld bc,68*256+TITLELENGTH
+	pop de
+	pop bc
+	ld c,TITLELENGTH
 .copytitleloop
 	ld a,(de)
 	inc de
@@ -603,18 +647,14 @@ getconfig
 	djnz .copytitleloop
 	ld a,c
 	cp 60
-	jr c,.validtitle
+	ret c
 	xor a
 	ld (titlestr),a
-.validtitle
-	call findts
-	ld a,%00010001 ;2xPT3
-	ret z
-	ld a,%00100001 ;PT3
 	ret
 
 	include "../_sdk/file.asm"
 	include "ptsplay/ptsplay.asm"
+	include "ptsplay/stplay.asm"
 	include "common/memorystream.asm"
 	include "common/muldiv.asm"
 	include "common/turbo.asm"
@@ -722,7 +762,7 @@ midplay
 initokstr
 	db "OK\r\n",0
 playernamestr
-	db "ProTracker/MIDI UART",0
+	db "ProTracker/SoundTracker/MIDI UART",0
 spectrumlabelstr
 	db "Spectrum",0
 velocitylabelstr
