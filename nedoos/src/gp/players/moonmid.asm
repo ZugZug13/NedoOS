@@ -17,6 +17,8 @@ MMIDVOLUMEBOOST = 16 ;subtracted from every attenuation
 TITLELENGTH = 64
 MEMORYSTREAMMAXPAGES = 210
 MEMORYSTREAMERRORMASK = 255
+VISUALIZERTIMEuS = 17000 ;no bar is started later in a frame, the rest of its 20480 uS is for the last bar, GP and the kernel
+VISUALIZERTIMER1 = 256-VISUALIZERTIMEuS*10/808 ;OPL4 timer 1 counts 80.8 uS steps
 
 	org PLAYERSTART
 
@@ -36,6 +38,7 @@ cleanupvars
 ;out: zf=0 so this function can be used as error handler
 	ld hl,midiplayerwindowloading
 	ld (CUSTOMUIADDR),hl
+	call visualizerstop
 	xor a
 	ld (titlestr),a
 	or 255
@@ -51,6 +54,7 @@ playerinit
 	ret nz
 	ld hl,(ix+GPSETTINGS.drawcustomui)
 	ld (drawcustomui.callback),hl
+	call visualizerinit
 ;check settings before allocating the tables page so that a disabled player doesn't leak it
 	call ismidienabled
 	ld hl,playerdisabledstr
@@ -93,9 +97,6 @@ opl4tablespage=$+1
 	OS_DELPAGE
 	ret
 
-playerredraw
-	ret
-
 musicload
 ;cde = file extension
 ;hl = input file name
@@ -103,6 +104,9 @@ musicload
 	call mmidload
 	jp nz,cleanupvars ;sets zf=0
 	call midprintinfo
+	call midstartvisualizer
+	ld de,VISUALIZERTIMER1*256+0x02
+	call opl4writefm1
 	ld hl,DEVICE_MOONSOUND_MASK
 	xor a
 	ret
@@ -114,12 +118,35 @@ musicunload
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise
 	YIELD
+	ld a,(visualizerdraw.isactive)
+	or a
+	call nz,startvisualizertimer
 	ld a,(opl4tablespage)
 	SETPGC000
 	call smfplay
 	ret z
 	call midupdateui
+	call visualizerdraw
 	or 1
+	ret
+
+startvisualizertimer
+;smfplay plays one frame per call and never catches up, so drawing must not make a frame late: the OPL4 measures the time from
+;the start of the frame, however long the notes take and whatever the CPU speed is
+	call opl4stoptimers ;clears the flag too
+	ld de,0x2104 ;start timer 1, its flag stays set when the time is up
+	jp opl4writefm1
+
+isvisualizertimeup
+;hl = address of the level of the bar to draw
+;out: cf=1 if the timer has fired, otherwise the limit of the bar is cleared for the next notes
+;keeps bc, de, hl
+	in a,(MOON_STAT)
+	rla
+	ret c
+	dec hl
+	ld (hl),0
+	inc hl
 	ret
 
 	include "../_sdk/file.asm"
@@ -133,6 +160,7 @@ musicplay
 	include "progress.asm"
 	include "common/smf.asm"
 	include "common/decimal.asm"
+	include "common/barvisualizer.asm"
 
 mmidload
 ;hl = input file name
@@ -164,6 +192,8 @@ mmidunload
 
 playernamestr
 	db "MoonSound MIDI",0
+visualizerlabelstr
+	db "Note Velocity",0
 outofmemorystr
 	db "Out of memory!",0
 loadingerrorstr

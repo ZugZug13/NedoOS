@@ -28,9 +28,11 @@ file. Note that MoonSound .mod player allows changing default panning of the
 channels, which may improve listening experience when using headphones.
 
 While MoonSound plays .mod, .s3m and .xm files, the player shows a volume bar
-for each channel. While AY8910 or TurboSound plays .pt2 and .pt3 files, it
-shows the spectrum of the music, low notes on the left. You can turn the bars
-off with the option Enable Visualizers in the player's settings, or with
+for each channel. For .mid files there is a bar for each of the 16 MIDI
+channels, it shows how hard the notes are hit (velocity), not the volume of the
+channel. While AY8910 or TurboSound plays .pt2 and .pt3 files, the player shows
+the spectrum of the music, low notes on the left. You can turn the bars off
+with the option Enable Visualizers in the player's settings, or with
 EnableVisualizers=0 in bin\gp\gp.ini
 
 ZXM-MoonSound firmware

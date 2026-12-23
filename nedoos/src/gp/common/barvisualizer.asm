@@ -1,4 +1,5 @@
-; Volume bars in a window at the bottom of the player window, one bar per channel
+; Bar visualizer in a window at the bottom of the player window. A bar shows the volume of a channel (moonmod, moonxm),
+; how loud the notes of a MIDI channel start (moonmid, pt3) or a band of the spectrum (pt3), "channel" means any of them here
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
 ; The including player has to
@@ -8,11 +9,12 @@
 ;   VISUALIZEREVENTBIT and VISUALIZERNOTEBIT when a note starts. A note that stops is a volume change to 0
 ; - define visualizergetlimit, it returns the level for the current volume of a channel. It is called only after events
 ; - define isvisualizertimeup, it tells when there is no time left for drawing
-; - define visualizerlabelstr, the text in the lower right corner of the window, and VISUALIZERLABELLENGTH
+; - define visualizerlabelstr, the text in the lower right corner of the window
 ; - call visualizerinit at init, visualizerstart when a song is ready, visualizerstop when it is unloaded, and visualizerdraw
 ;   on every tick, before waiting for the next one
 ; GP calls playerredraw every time after it draws the player window, also when a song is ready and when the focus returns.
 ;
+; visualizerdraw.isactive is 0 if there is nothing to draw: no song, or the visualizers are off.
 ; visualizerdraw.isvisible is 0 while GP is in background. visualizerdraw notices that when it has to change a bar, playerredraw
 ; sets it again. Players that calculate their levels, see ayspectrumupdate in pt3.asm, don't have to do it while it is 0.
 ;
@@ -112,7 +114,13 @@ visualizerstart
 	ld (visualizerui.sideshadow+CUSTOMUIVERTICALLINE.posx),a
 	dec a
 	ld (visualizerdraw.endposition),a
-	sub VISUALIZERLABELLENGTH+1
+	ld hl,visualizerlabelstr
+.labelloop ;right-aligned, one column before the corner
+	dec a
+	inc (hl) ;zf=1 at the end of the text
+	dec (hl)
+	inc hl
+	jr nz,.labelloop
 	ld (visualizerui.label+CUSTOMUIPRINTTEXT.posx),a
 .isenabled=$+1
 	ld a,0
@@ -281,6 +289,7 @@ visualizerstop
 playerredraw
 visualizerdraw
 	ret
+.isactive
 .isvisible db 0
 
 	endif

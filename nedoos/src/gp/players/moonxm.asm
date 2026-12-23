@@ -229,7 +229,6 @@ playernamestr
 	db "MoonSound XM",0
 visualizerlabelstr
 	db "Channels",0
-VISUALIZERLABELLENGTH = $-visualizerlabelstr-1
 outofmemorystr
 	db "Out of memory!",0
 initokstr

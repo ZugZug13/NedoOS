@@ -15,6 +15,11 @@ smftitlebuffer equ titlestr
 smftitlelength equ TITLELENGTH
 MIDCHANNELS = 16
 
+;smfplay plays one frame per call and never catches up, so drawing must not make a frame late. The UART takes 1 mS for an event
+;of 3 bytes at any CPU speed, that is most of the time of a busy frame, so events and bars share a limit
+MIDVISUALIZERLIMIT = 8 ;per frame, a bar that has to wait is drawn 1-3 frames later. 16 is too much without DIRECT_PRINTING
+	assert MIDVISUALIZERLIMIT <= 127 ;isvisualizertimeup.left is signed
+
 AYSPECTRUMBANDS = 24 ;3 per octave, 27 Hz..7 kHz with an AY clock of 1.75 MHz
 AYSPECTRUMSPAREBANDS = 8 ;above the last band, not shown, they take the harmonics so that nothing has to be checked
 	assert AYSPECTRUMBANDS <= VISUALIZERMAXCHANNELS
@@ -27,7 +32,7 @@ AYSPECTRUMNOISESLOPE = 2 ;levels per band
 
 	struct AYSPECTRUMBAND
 limit ds 1 ;level calculated from the registers
-level ds 1 ;level of the bar and its events, see barvisualizer.asm; right after limit for visualizergetlimit
+level ds 1 ;level of the bar and its events, see barvisualizer.asm; right after limit for visualizergetlimit in moonmid/ui.asm
 	ends
 	assert AYSPECTRUMBAND == 2 ;the code steps through the bands with inc hl and add a,a
 
@@ -165,6 +170,9 @@ musicload
 	call resetandloadmidifile
 	jp nz,cleanupvars
 	call midprintinfo
+	ld hl,velocitylabelstr
+	call setvisualizerlabel
+	call midstartvisualizer
 	ld a,255
 	ld (isplayingmidfile),a
 	ld hl,DEVICE_MIDI_UART_MASK
@@ -198,6 +206,8 @@ playerpage=$+1
 	OS_SETMUSIC
 	xor a
 	ld (isplayingmidfile),a
+	ld hl,spectrumlabelstr
+	call setvisualizerlabel
 	call ayspectrumstart
 	ld a,(is_ts)
 	or a
@@ -231,6 +241,8 @@ musicplay
 	jr z,.nospectrum
 	ld a,(is_ts)
 	call ayspectrumupdate
+	ld a,127 ;no limit, the interrupt plays the music
+	ld (isvisualizertimeup.left),a
 	call visualizerdraw
 .nospectrum
 	ld a,(SETUP)
@@ -242,18 +254,31 @@ musicplay
 	and 128
 	ret
 
-visualizergetlimit
-;hl = address of the level of a bar, its limit is the byte before
-;out: c = level for the bar, 0..VISUALIZERMAXLEVEL
-;keeps b, de, hl
+isvisualizertimeup
+;hl = address of the level of the bar to draw
+;out: cf=1 if no more bars can be drawn in this frame, otherwise the limit of the bar is cleared for the next notes
+;keeps bc, de, hl
+.left=$+1 ;bars left, smfchannelevent counts it down too
+	ld a,0
+	dec a
+	ld (.left),a
+	rla
+	ret c
 	dec hl
-	ld c,(hl)
+	ld (hl),0
 	inc hl
 	ret
 
-isvisualizertimeup
-;out: cf=0, the interrupt plays the music, so drawing can take as long as it needs
+setvisualizerlabel
+;hl = text for the visualizer window
+	ld de,visualizerlabelstr
+.copyloop
+	ld a,(hl)
+	ld (de),a
+	inc hl
+	inc de
 	or a
+	jr nz,.copyloop
 	ret
 
 ayspectrumstart
@@ -615,7 +640,13 @@ midinitport
 	jp 0 ;the copy in gp.com (midiuart.asm), set up by startup
 
 smfchannelevent
-;b = status, c = data 1, d = data 2 (3-byte events)
+;b = status, c = data 1, d = data 2 (3-byte events), e = channel
+	ld hl,isvisualizertimeup.left
+	dec (hl)
+	ld a,b
+	and 0xf0
+	cp 0x90
+	call z,midmarknote
 	ld h,b
 	ld l,c
 	ld a,b
@@ -687,9 +718,12 @@ midunload
 
 midplay
 	YIELD
+	ld a,MIDVISUALIZERLIMIT
+	ld (isvisualizertimeup.left),a
 	call smfplay
 	ret z
 	call midupdateui
+	call visualizerdraw
 	or 1
 	ret
 
@@ -699,9 +733,11 @@ initokstr
 	db "OK\r\n",0
 playernamestr
 	db "ProTracker/MIDI UART",0
-visualizerlabelstr
+spectrumlabelstr
 	db "Spectrum",0
-VISUALIZERLABELLENGTH = $-visualizerlabelstr-1
+velocitylabelstr
+	db "Note Velocity",0
+VISUALIZERLABELSIZE = $-velocitylabelstr ;the longest one
 pt3playerwindowui
 	PROGRESSIVEPLAYERWINDOWTEMPLATE titlestr,musicprogress+1
 pt2playerwindowui
@@ -709,6 +745,7 @@ pt2playerwindowui
 end
 
 titlestr ds TITLELENGTH+1
+visualizerlabelstr ds VISUALIZERLABELSIZE
 isplayingmidfile ds 1
 smfinfo SMFINFO
 smfplayer SMFPLAYER

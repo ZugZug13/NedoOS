@@ -1,10 +1,13 @@
-; MIDI info window of the GP MIDI players (moonmid, pt3): the title, the header fields, live tempo and voices
+; MIDI info window of the GP MIDI players (moonmid, pt3): the title, the header fields, live tempo and voices, and the bars of
+; the MIDI channels
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
 ; The player includes common/smf.asm, common/decimal.asm and common/muldiv.asm, reserves
 ; "midui MIDUI" in its uninitialised data, stores GPSETTINGS.drawcustomui in drawcustomui.callback at playerinit,
 ; shows midiplayerwindowloading while loading, calls midprintinfo after smfload succeeded and midupdateui after
 ; every smfplay that didn't end the song.
+; For the bars it includes common/barvisualizer.asm, calls midstartvisualizer after midprintinfo and midmarknote for every note on.
+; Its isvisualizertimeup has to clear the limit of the bar when it returns cf=0, hl is the address of the level.
 ; With "DEFINE MIDUIVOICES" before the include the window also shows mmidvoicecount, the player's count of the
 ; voices in use (at most OPL4MAXWAVECHANNELS).
 
@@ -13,6 +16,14 @@ MIDUIVOICESFRAMES = 45 ;the voices field likewise
 MIDPPQSTRLENGTH = 9 ;"32767 PPQ"
 MIDTEMPOSTRLENGTH = 20 ;"65535 BPM, 32767 PPQ"
 MIDVOICESSTRLENGTH = 2 ;the count, "/24" is drawn with the window
+MIDUICHANNELS = 16 ;MIDI channels, one bar for each
+	assert MIDUICHANNELS <= VISUALIZERMAXCHANNELS
+
+	struct MIDUIBAR
+limit ds 1 ;level of the loudest note since the bar was drawn, 0 = none; isvisualizertimeup clears it
+level ds 1 ;level of the bar and its events, see barvisualizer.asm
+	ends
+	assert MIDUIBAR == 2 && MIDUIBAR.level == MIDUIBAR.limit+1 ;midmarknote doubles the channel number and steps to the level with inc l
 
 	struct MIDUI
 tempodelay ds 1 ;frames to the next check of the tempo field
@@ -23,9 +34,11 @@ tempostr ds MIDTEMPOSTRLENGTH+1
 voicesdelay ds 1 ;the voices fields are used only with MIDUIVOICES (sjasmplus has no ifdef in a struct)
 voicesshown ds 1 ;the count in voicesstr
 voicesstr ds MIDVOICESSTRLENGTH+1
+bars ds MIDUIBAR*MIDUICHANNELS
 	ends
 
 	assert midui.tempostr/256 == (midui.tempostr+MIDTEMPOSTRLENGTH)/256 ;midsettempostr compares low bytes
+	assert midui.bars/256 == (midui.bars+MIDUIBAR*MIDUICHANNELS-1)/256 ;midmarknote calculates only the low byte
 	ifdef MIDUIVOICES
 	assert OPL4MAXWAVECHANNELS == 24 ;midvoicesmaxstr
 	assert OPL4MAXWAVECHANNELS < 100 && MIDVOICESSTRLENGTH == 2 ;midsetvoicesstr pads the count to two digits
@@ -70,6 +83,57 @@ midprintinfo
 	ld (midui.tempodelay),a
 	ld hl,midinfowindowui
 	ld (CUSTOMUIADDR),hl
+	ret
+
+midstartvisualizer
+	ld hl,midui.bars
+	ld de,midui.bars+1
+	ld bc,MIDUIBAR*MIDUICHANNELS-1
+	ld (hl),b
+	ldir
+	ld a,MIDUICHANNELS
+	ld hl,midui.bars+MIDUIBAR.level
+	ld de,MIDUIBAR
+	jp visualizerstart
+
+midmarknote
+;d = velocity, e = channel
+;the bars show the velocity only, the volume and expression of the channel are ignored
+;the loudest note counts if several start before the bar is drawn; does nothing for velocity 0, a note off
+;keeps bc, de
+	ld a,e
+	add a,a
+	add a,midui.bars%256
+	ld l,a
+	ld h,midui.bars/256
+	ld a,d
+	rrca
+	rrca
+	and 0x1f ;velocity/4
+	cp (hl) ;MIDUIBAR.limit
+	ret c
+	ret z
+	ld (hl),a
+	inc l
+	ld a,(hl)
+	or (1<<VISUALIZEREVENTBIT)|(1<<VISUALIZERNOTEBIT)
+	ld (hl),a
+	ret
+
+visualizergetlimit
+;hl = address of the level of a bar, its limit is the byte before (the spectrum in pt3 has such pairs too)
+;out: c = level for the bar, 0..VISUALIZERMAXLEVEL. A quiet note doesn't lower the bar of a loud one, it goes on falling
+;keeps b, de, hl
+	dec hl
+	ld c,(hl)
+	inc hl
+	ld a,(hl)
+	and VISUALIZERLEVELMASK
+	ret z
+	dec a
+	cp c
+	ret c
+	ld c,a
 	ret
 
 midupdateui

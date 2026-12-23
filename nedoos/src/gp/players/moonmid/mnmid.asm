@@ -187,18 +187,21 @@ mmidnoteoff
 	ld (hl),0
 	ld hl,mmidvoices+MMIDVOICE.note
 	ld de,MMIDVOICE
-	ld b,OPL4MAXWAVECHANNELS
+	ld b,OPL4MAXWAVECHANNELS/4
+	assert OPL4MAXWAVECHANNELS%4 == 0
 	ld a,c
 .voiceloop
+	dup 4
 	cp (hl)
-	jr z,.samenote
-.nextvoice
+	call z,.samenote
 	add hl,de
+	edup
 	djnz .voiceloop
 .done
 	pop ix
 	ret
 .samenote
+;keeps a, bc, de, hl
 	push hl
 	dec l
 	dec l
@@ -246,7 +249,7 @@ mmidnoteoff
 .skipvoice
 	pop hl
 	ld a,c
-	jr .nextvoice
+	ret
 mmidcontrolchange
 ;c = controller, d = value, e = channel
 ;uses everything except ix
@@ -584,6 +587,7 @@ mmidnoteon
 	and 0x7f
 	jp z,mmidnoteoff
 	ld (.velocity),a
+	call midmarknote
 	push ix
 	mmid_channel_pointer
 	push hl
