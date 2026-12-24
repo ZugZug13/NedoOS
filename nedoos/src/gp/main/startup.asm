@@ -53,6 +53,7 @@ startup
 	OS_SETSYSDRV
 	call loadandparsesettings
 	call checkinifile
+	call checkneogsdma
 	call runsetup
 	call copysettings
 	call detectcpuspeed
@@ -100,6 +101,9 @@ runsetup
 	ld a,(hl)
 	and 1
 	call updatecheckbox
+	ld hl,(gpsettings.neogsdma)
+	ld a,(hl)
+	call setneogsdma
 	call redrawplayersetupui
 	ld hl,playersetupmsgtable
 	ld (currentmsgtable),hl
@@ -116,7 +120,7 @@ checkinifile
 	or h
 	jr z,.isoutdated
 	ld a,(hl)
-	cp '4'
+	cp '5'
 	ret z
 .isoutdated
 	ld hl,builtininifile
@@ -131,6 +135,24 @@ checkinifile
 	ld (runplayersetup),a
 	ret
 
+checkneogsdma
+;The value is the type of the computer where the user has confirmed DMA. On another type it is off until confirmed again,
+;because DMA may damage some boards. Software can't tell the boards of the same type apart
+	OS_GETCONFIG
+	ld a,l
+	add a,'0'
+	ld (computertype),a
+	ld c,a
+	ld hl,(gpsettings.neogsdma)
+	ld a,h
+	or l
+	ret z
+	ld a,(hl)
+	cp c
+	ret z
+	ld (hl),NEOGSDMA_OFF
+	ret
+
 playersetupmsgtable
 	db (playersetupmsghandlers_end-playersetupmsghandlers_start)/3
 playersetupmsghandlers_start
@@ -143,6 +165,26 @@ playersetupmsghandlers_start
 	db ' '	         : dw setoption
 	db key_tab       : dw gonextfast
 playersetupmsghandlers_end
+
+dmawarningmsgtable
+	db (dmawarningmsghandlers_end-dmawarningmsghandlers_start)/3
+dmawarningmsghandlers_start
+	db 0             : dw setupidle
+	db key_redraw    : dw drawdmadialog
+	db 'y'           : dw confirmdmawarning
+	db 'n'           : dw closedmadialog
+	db key_esc       : dw closedmadialog
+dmawarningmsghandlers_end
+
+dmaatm2msgtable
+	db (dmaatm2msghandlers_end-dmaatm2msghandlers_start)/3
+dmaatm2msghandlers_start
+	db 0             : dw setupidle
+	db key_redraw    : dw drawdmadialog
+	db 'f'           : dw enableneogsdma
+	db 'n'           : dw closedmadialog
+	db key_esc       : dw closedmadialog
+dmaatm2msghandlers_end
 
 setupidle
 	YIELD
@@ -170,6 +212,8 @@ slowmidiuartoption
 	dw slowmidiuartoptionstr : dw slowmidiuarthandler : dw slowmidiuartoptiondescstr
 enablevisualizersoption
 	dw enablevisualizersoptionstr : dw enablevisualizershandler : dw enablevisualizersoptiondescstr
+neogsdmaoption
+	dw neogsdmaoptionstr : dw neogsdmahandler : dw neogsdmaoptiondescstr
 playersetupoptioncount=($-playersetupoptions)/6
 
 MIDI_DEVICE_WINDOW_X = 4
@@ -190,9 +234,50 @@ playersetupui
 	CUSTOMUIPRINTTEXT ,MOD_DEVICE_WINDOW_X+2,MOD_DEVICE_WINDOW_Y,moddevicestr
 	CUSTOMUIDRAWWINDOW ,MOD_DEVICE_WINDOW_X,MOD_DEVICE_WINDOW_Y,24,3
 	CUSTOMUIPRINTTEXT ,MOD_DEVICE_WINDOW_X+2,MOD_DEVICE_WINDOW_Y,moddevicestr
-	CUSTOMUIDRAWWINDOW ,MISC_OPTION_WINDOW_X,MISC_OPTION_WINDOW_Y,34,4
+	CUSTOMUIDRAWWINDOW ,MISC_OPTION_WINDOW_X,MISC_OPTION_WINDOW_Y,34,5
 	CUSTOMUIPRINTTEXT ,MISC_OPTION_WINDOW_X+2,MISC_OPTION_WINDOW_Y,miscoptionstr
 	CUSTOMUIDRAWEND
+
+DMA_WINDOW_X = 5
+DMA_WINDOW_Y = 5
+
+dmawarningui
+	CUSTOMUISETCOLOR ,COLOR_ERROR_WINDOW
+	CUSTOMUIDRAWWINDOW ,DMA_WINDOW_X,DMA_WINDOW_Y,67,11
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y,dmawarningheaderstr
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+2,dmawarning1str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+4,dmawarning2str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+5,dmawarning3str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+6,dmawarning4str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+7,dmawarning5str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+9,dmawarning6str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+10,dmawarning7str
+	CUSTOMUIDRAWEND
+
+dmaatm2ui
+	CUSTOMUISETCOLOR ,COLOR_ERROR_WINDOW
+	CUSTOMUIDRAWWINDOW ,DMA_WINDOW_X,DMA_WINDOW_Y,67,8
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y,dmawarningheaderstr
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+2,dmaatm21str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+3,dmaatm22str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+4,dmaatm23str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+6,dmaatm24str
+	CUSTOMUIPRINTTEXT ,DMA_WINDOW_X+2,DMA_WINDOW_Y+7,dmaatm25str
+	CUSTOMUIDRAWEND
+
+dmawarningheaderstr db "NeoGS DMA",0
+dmawarning1str db "DMA быстрее передаёт данные в NeoGS, но подходит не всем платам.",0
+dmawarning2str db "ATM 8.1 и ZX Evolution работают правильно. На ATM 7.x и более",0
+dmawarning3str db "ранних с переходником от Zorel во время DMA плата и NeoGS",0
+dmawarning4str db "одновременно управляют некоторыми сигналами шины. Выходы двух",0
+dmawarning5str db "микросхем замыкаются друг на друга, и железо МОЖЕТ СГОРЕТЬ.",0
+dmawarning6str db "DMA may DAMAGE ATM 7.x and older with an adapter from Zorel!",0
+dmawarning7str db "Enable it? (Y/N)",0
+dmaatm21str db "Это ATM2. Программа не может определить, исправлена ли плата.",0
+dmaatm22str db "Нажмите F, только если это ATM 8.1 или если конфликт сигналов",0
+dmaatm23str db "шины на вашей плате уже устранён доработкой.",0
+dmaatm24str db "Is this an ATM 8.1, or is the bus conflict of your board FIXED?",0
+dmaatm25str db "(F=Fixed / N=No)",0
 
 midioption1str db MIDI_DEVICE_WINDOW_Y+1,MIDI_DEVICE_WINDOW_X+1,"[X] Auto Select Device        ",0
 midioption2str db MIDI_DEVICE_WINDOW_Y+2,MIDI_DEVICE_WINDOW_X+1,"[ ] MoonSound (OPL4)          ",0
@@ -207,6 +292,7 @@ bomgemoonoptionstr    db MISC_OPTION_WINDOW_Y+1,MISC_OPTION_WINDOW_X+1,"[ ] OPL3
 slowtfmoptionstr      db MISC_OPTION_WINDOW_Y+2,MISC_OPTION_WINDOW_X+1,"[ ] Slow TurboSound-FM            ",0
 slowmidiuartoptionstr db MISC_OPTION_WINDOW_Y+3,MISC_OPTION_WINDOW_X+1,"[ ] MIDI UART at 3.5Mhz CPU       ",0
 enablevisualizersoptionstr db MISC_OPTION_WINDOW_Y+4,MISC_OPTION_WINDOW_X+1,"[ ] Enable Visualizers            ",0
+neogsdmaoptionstr     db MISC_OPTION_WINDOW_Y+5,MISC_OPTION_WINDOW_X+1,"[ ] NeoGS DMA                     ",0
 
 	ifdef DIRECT_PRINTING
 kernelmismatchstr db "GP was built for a different NedoOS kernel!",0
@@ -228,8 +314,10 @@ bomgemoonoptiondescstr db "Включите, если у вас нет MoonSound, но есть карта с O
 slowtfmoptiondescstr db "Включите, если ваш TurboSound-FM работает плохо или не работает.",0
 slowmidiuartoptiondescstr db "Включите, если MIDI в MultiSound не работает или слышны обрывки нот.",0
 enablevisualizersoptiondescstr db "Разрешает плееру показывать визуализацию во время проигрывания.",0
+neogsdmaoptiondescstr db "Быстрая передача в NeoGS. ОПАСНО для ATM 7.x и ранее с переходником от Zorel!",0
 
 activeoption db 0
+computertype db 0 ;COMPUTER_* + '0'
 inifileversionsettings dw 0
 inifilesize dw 0
 
@@ -355,6 +443,62 @@ enablevisualizershandler
 	and 1
 	call updatecheckbox
 	jp drawsetupoptions
+
+neogsdmahandler
+;switching DMA on needs a confirmation, on ATM2 a second one
+	ld hl,(gpsettings.neogsdma)
+	ld a,h
+	or l
+	ret z
+	ld a,(hl)
+	cp NEOGSDMA_OFF
+	jr nz,disableneogsdma
+	ld hl,dmawarningui
+	ld de,dmawarningmsgtable
+opendmadialog
+	ld (drawdmadialog.uiaddr),hl
+	ld (currentmsgtable),de
+drawdmadialog
+	call redrawplayersetupui
+.uiaddr=$+2
+	ld ix,0
+	jp drawcustomui
+
+confirmdmawarning
+	ld a,(computertype)
+	cp COMPUTER_ATM2+'0'
+	jr nz,enableneogsdma
+	ld hl,dmaatm2ui
+	ld de,dmaatm2msgtable
+	jr opendmadialog
+
+enableneogsdma
+	ld a,(computertype)
+	jr changeneogsdma
+disableneogsdma
+	ld a,NEOGSDMA_OFF
+changeneogsdma
+	call setneogsdma
+closedmadialog
+	ld hl,playersetupmsgtable
+	ld (currentmsgtable),hl
+	jp redrawplayersetupui
+
+setneogsdma
+;a = new value
+	ld c,a
+	ld hl,(gpsettings.neogsdma)
+	ld a,h
+	or l
+	ret z
+	ld (hl),c
+	ld a,c
+	cp NEOGSDMA_OFF
+	ld a,' '
+	jr z,$+4
+	ld a,'X'
+	ld (neogsdmaoptionstr+3),a
+	ret
 
 getactiveoptionaddr
 ;hl=base addr
@@ -565,6 +709,7 @@ settingsvars
 	SETTINGSVARDEF 0x32,inifileversionsettings,0
 	SETTINGSVARDEF 0x78,gpsettings.slowtfm,0
 	SETTINGSVARDEF 0x3C,gpsettings.slowmidiuart,0
+	SETTINGSVARDEF 0x38,gpsettings.neogsdma,1
 	ifdef ENABLE_VISUALIZER ;a setting that isn't set is off and can't be ticked
 	SETTINGSVARDEF 0x62,gpsettings.enablevisualizers,1
 	endif

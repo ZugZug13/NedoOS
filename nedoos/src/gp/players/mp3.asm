@@ -1,5 +1,6 @@
 ; Player for NeoGS decoder chip (also GS/NeoGS .mod player)
 ; Supports a range of VLSI decoders: VS1001, VS1011, VS1003, VS1033, VS1053
+; LLM-generated code: the DMA mode (*dma*) was written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -10,6 +11,27 @@
 
 BUFADDR = 0x8000
 BUFSIZE = 0x8000
+
+DMABURSTSPERFRAME = 6 ;11 ms on ATM2, the slowest computer: has to end before the next timer interrupt, which would get lost
+	assert BUFSIZE%DMABURSTSIZE == 0
+UIPOLLSIZE = 4096 ;when the ports are used, GP gets control at least once per this many bytes. Has to be a power of 2
+	assert BUFSIZE%UIPOLLSIZE == 0
+
+	macro WAITGSCOMMAND failaddr
+;waits until NeoGS has taken the command. No writes to memory, so it works while DMA is on
+;spoils a, de
+	ld de,0
+.waitloop
+	in a,(GSCOM)
+	rrca
+	jr nc,.taken
+	dec de
+	ld a,d
+	or e
+	jr nz,.waitloop
+	jp failaddr
+.taken
+	endm
 
 	org PLAYERSTART
 
@@ -152,6 +174,7 @@ playerinit
 	ld (drawloadingprogress.callback),hl
 	ld hl,(ix+GPSETTINGS.drawcustomui)
 	ld (drawcustomui.callback),hl
+	call initdma
 	call cleanupvars
 ;detect the device only once, later inits use the result stored in GPSETTINGS
 	ld a,(ix+GPSETTINGS.gsstatus)
@@ -232,7 +255,17 @@ musicload
 ;cde = file extension
 ;hl = input file name
 ;out: hl = device mask, zf=1 if the file is ready for playing, zf=0 otherwise
+gsanswers=$+1
+	ld a,1
+	or a
+	jp z,gsfailederror
 	push hl
+	ld a,(filetype)
+	cp FILETYPE_MOD
+	jr z,.canread
+	call isonneogsdrive
+	jp z,neogsdriveerror
+.canread
 	ld a,(filetype)
 	cp FILETYPE_MP3
 	jr nz,.skipmp3setup
@@ -252,7 +285,7 @@ pageC000=$+1
 	SETPGC000
 	ld a,(filetype)
 	cp FILETYPE_MOD
-	jr z,loadmod
+	jp z,loadmod
 	cp FILETYPE_MID
 	jr nz,.skipmidicheck
 	ld hl,16
@@ -277,6 +310,8 @@ pageC000=$+1
 	ld a,e
 	call setprogressdelta
 	call gsstartcode
+	call selecttransfermode
+	jp nz,gsfailederror.closefile
 	ld hl,firstpaddingframedata
 	ld (paddingframedataptr),hl
 	ld hl,0
@@ -284,6 +319,30 @@ pageC000=$+1
 	ld (bufferdataleft),hl
 	ld hl,DEVICE_NEOGS_MASK
 	xor a
+	ret
+
+neogsdriveerror
+	pop hl
+	ld hl,neogsdriveerrorui | 0x8000
+	ld (ERRORSTRINGADDR),hl
+	jp cleanupvars
+
+isonneogsdrive
+;the OS reads drive N: with its own code on the NeoGS card, streaming would overwrite this code
+;hl = file name, with the drive if it comes from a playlist
+;out: zf=1 if the file is on drive N:
+	inc hl
+	ld a,(hl)
+	dec hl
+	cp ':'
+	jr z,.hasdrive
+	ld de,currentpath
+	OS_GETPATH
+	ld hl,currentpath
+.hasdrive
+	ld a,(hl)
+	or 0x20
+	cp 'n'
 	ret
 
 checksmf0
@@ -428,11 +487,14 @@ musicunload
 	call closestream_file
 	ld a,(filetype)
 	cp FILETYPE_MID
-	jp nz,gscodereset
 ;gscodereset didn't always work for extremely slow MIDI streams
-	ld a,C_GRST
-	out (GSCTR),a
-	ret
+;wait until the firmware has started, uploading the player code for the next song too early hangs
+	jp z,restartgs
+	call gscodereset
+	ld a,b
+	or a
+	ret nz
+	jp restartgs ;no reply
 .unloadmod
 ;warm reset
 	SC 0xf3
@@ -445,6 +507,10 @@ filetype=$+1
 	ld a,0
 	cp FILETYPE_MOD
 	jp z,playmod
+isdmaon=$+1
+	ld a,0
+	or a
+	jp nz,playdma
 bufferreadptr=$+1
 	ld hl,0
 bufferdataleft=$+1
@@ -453,20 +519,11 @@ bufferdataleft=$+1
 	or b
 	jr nz,.checkifcanupload
 .readfilechunk
-	ld hl,(paddingframecount)
-	ld de,150
-	sub hl,de
-	sbc a
+	call issongover
 	ret z
 	call readdata
 	ld hl,BUFADDR
-	ex de,hl
-	sub hl,de
-	ld b,l
-	dec hl
-	inc h
-	ld c,h
-	ex de,hl
+	ld bc,BUFSIZE/256 ;b = 0: 256 bytes
 	jr .checkifcanupload
 .uploaddataloop
 	ld a,(hl)
@@ -475,9 +532,11 @@ bufferdataleft=$+1
 	inc hl
 	djnz .uploaddataloop
 	dec c
-	jr z,.readfilechunk          ;done uploading current chunk
-	bit 0,c
-	jr z,.uploaddataloop         ;poll GS once per 512 bytes
+	ld a,c
+	and UIPOLLSIZE/256-1
+	jr z,returntoui
+	rrca
+	jr nc,.uploaddataloop        ;poll GS once per 512 bytes
 .checkifcanupload
 	SC CMDGETFREEBUFFERSPACE
 	WC
@@ -487,16 +546,294 @@ bufferdataleft=$+1
 	jr nc,.uploaddataloop       ;keep uploading until we have less than 1024 free buffer space
 	ld (bufferreadptr),hl
 	ld (bufferdataleft),bc
-	SC CMDGETSTREAMINFO
-	WC
-	WN
-	GD
+endframe
+	call checkstreaminfo
+	jp c,gsfailed
+	YIELD
+	or 1
+	ret
+returntoui
+;a slow computer may never fill the buffer of NeoGS, but GP has to read the keyboard. No YIELD, there is no time to spare
+	ld (bufferreadptr),hl
+	ld (bufferdataleft),bc
+	call checkstreaminfo
+	jp c,gsfailed
+	or 1
+	ret
+
+checkstreaminfo
+;out: cf=1 if NeoGS doesn't answer
+	ld a,CMDGETSTREAMINFO
+	call querygs
+	ret c
 streaminfobyte=$+1
 	ld b,255
 	cp b
 	call nz,updatestreaminfo
-	YIELD
-	or 1
+	or a
+	ret
+
+issongover
+;out: zf=1 if the padding after the end of the file has been sent
+	ld hl,(paddingframecount)
+	ld de,150
+	sub hl,de
+	sbc a
+	ret
+
+playdma
+;sends at most DMABURSTSPERFRAME bursts per call. It is called right after a timer interrupt, so the bursts, which have the
+;interrupts off, are over before the next one
+.burstsleft=$+1
+	ld a,0
+	or a
+	jr nz,.senddata
+	call issongover
+	ret z
+	call readdata
+	ld hl,BUFADDR
+	ld (dmaburst.source),hl
+	ld a,BUFSIZE/DMABURSTSIZE
+	ld (.burstsleft),a
+	jr endframe ;the next interrupt can come any time now
+.senddata
+	ld b,DMABURSTSPERFRAME
+.burstloop
+	push bc
+	ld a,CMDGETFREEBUFFERSPACE
+	call querygs
+	jr c,.failed
+	cp 6
+	jr c,.bufferfull
+	call dmaburst
+	jr c,.failed
+	pop bc
+	ld hl,.burstsleft
+	dec (hl)
+	jr z,endframe
+	djnz .burstloop
+	jr endframe
+.bufferfull
+	pop bc
+	jr endframe
+.failed
+	pop bc
+gsfailed
+;NeoGS doesn't answer: the song is over, the next one uses the ports
+;out: zf=1
+	ld a,(isdmaon)
+	or a
+	ld a,'3'
+	call nz,disabledma
+	call restartgs
+	xor a
+	ret
+
+disabledma
+;a = reason: '1' no answer during the test, '2' wrong data during the test, '3' no answer during a song
+	ld (dmafailedstr.reason),a
+	ld hl,(selecttransfermode.setting)
+	ld (hl),NEOGSDMA_FAILED
+	ret
+
+restartgs
+;the hard reset switches DMA off, too
+;out: zf=0 if there is a reply from GS, zf=1 otherwise
+	call gshardreset
+	ld a,b
+	ld (gsanswers),a
+	or a
+	ret
+
+gsfailederror
+	ld hl,gsfailedstr
+	ld (ERRORSTRINGADDR),hl
+	jp cleanupvars
+.closefile
+	call closestream_file
+	jr gsfailederror
+
+querygs
+;a = command
+;out: a = answer, cf=1 if NeoGS doesn't answer
+;spoils bc
+	out (GSCOM),a
+	ld bc,0
+.waitcommand
+	in a,(GSCOM)
+	rrca
+	jr nc,readgsbyte
+	dec bc
+	ld a,b
+	or c
+	jr nz,.waitcommand
+	scf
+	ret
+readgsbyte
+;out: a = byte from NeoGS, cf=1 if NeoGS doesn't answer
+;spoils bc
+	ld bc,0
+.waitdata
+	in a,(GSCOM)
+	rlca
+	jr c,.ready
+	dec bc
+	ld a,b
+	or c
+	jr nz,.waitdata
+	scf
+	ret
+.ready
+	GD
+	or a
+	ret
+
+initdma
+;ix = GPSETTINGS
+;the main CPU must be slower than NeoGS during DMA (20 MHz)
+	ld a,(ix+GPSETTINGS.cpuspeed)
+	cp MIN_CPU_SPEED_FPGA
+	ret nc
+	ld hl,(ix+GPSETTINGS.neogsdma)
+	ld (selecttransfermode.setting),hl
+;create the code that sends 256 bytes, it writes to a fixed address in gp.com
+	ld de,ix
+	ld hl,GPSETTINGS.dmatarget
+	add hl,de
+	ex de,hl
+	ld hl,sendpage
+	ld b,256/2
+.wordloop
+	ld (hl),0xe1 ;pop hl
+	inc hl
+	ld (hl),0x22 ;ld (dmatarget),hl
+	inc hl
+	ld (hl),e
+	inc hl
+	ld (hl),d
+	inc hl
+	djnz .wordloop
+	ld (hl),0xc3 ;jp dmaburst.pagesent
+	inc hl
+	ld (hl),dmaburst.pagesent%256
+	inc hl
+	ld (hl),dmaburst.pagesent/256
+	ret
+
+selecttransfermode
+;sets isdmaon. DMA is tested before the first song that uses it, GP keeps using the ports if the data arrives wrong
+;out: zf=1 if NeoGS is ready, zf=0 if it doesn't answer anymore
+	xor a
+	ld (isdmaon),a
+	ld (playdma.burstsleft),a
+	ld hl,nodmastr
+	ld (dmastatustext+CUSTOMUIPRINTTEXT.straddr),hl
+.setting=$+1
+	ld hl,0
+	ld a,h
+	or l
+	ret z
+	ld a,(hl)
+	cp NEOGSDMA_OFF
+	ret z
+	cp NEOGSDMA_FAILED
+	jr z,.showfailure
+	cp NEOGSDMA_TESTED
+	jr z,.usedma
+	call testdma
+	jr nz,.testfailed
+	ld hl,(.setting)
+	ld (hl),NEOGSDMA_TESTED
+.usedma
+	ld a,1
+	ld (isdmaon),a
+	ld hl,dmaonstr
+	jr .setstatus
+.testfailed
+	call disabledma
+	call restartgs
+	jr z,.dead
+	call gsstartcode
+.showfailure
+	ld hl,dmafailedstr
+.setstatus
+	ld (dmastatustext+CUSTOMUIPRINTTEXT.straddr),hl
+	xor a
+	ret
+.dead
+	inc a
+	ret
+
+testdma
+;sends the beginning of this player and compares the hash
+;out: zf=1 if the data has arrived, otherwise a = reason for disabledma
+	ld hl,PLAYERSTART
+	ld de,BUFADDR
+	ld bc,DMATESTSIZE
+	ldir
+	ld hl,BUFADDR
+	ld (dmaburst.source),hl
+	ld b,DMATESTSIZE/DMABURSTSIZE
+.burstloop
+	push bc
+	YIELD ;the bursts mustn't delay the timer interrupts
+	call dmaburst
+	pop bc
+	jr c,.failed
+	djnz .burstloop
+	ld a,CMDGETDMAHASH
+	call querygs
+	jr c,.failed
+	ld (.hash),a
+	call readgsbyte
+	jr c,.failed
+	ld (.hash+1),a
+	ld de,BUFADDR
+	DATAHASH DMATESTSIZE
+.hash=$+1
+	ld de,0
+	sub hl,de
+	ld a,'2'
+	ret
+.failed
+	ld a,'1'
+	or a
+	ret
+
+dmaburst
+;sends DMABURSTSIZE bytes from .source
+;out: cf=1 if NeoGS doesn't answer
+;while DMA is on every write to 0x0000..0x3fff ends up in the music, also the ones to the stack: no push, call, rst or interrupt
+	ld (.stack),sp
+	di
+	ld a,CMDDMAON
+	out (GSCOM),a
+	WAITGSCOMMAND .failed
+.source=$+1
+	ld sp,0
+	ld b,DMABURSTSIZE/256
+	jp sendpage
+.pagesent
+	djnz .nextpage
+	ld a,CMDDMAOFF
+	out (GSCOM),a
+	WAITGSCOMMAND .failed
+	ld (.source),sp
+	ld sp,(.stack)
+	ei
+	or a
+	ret
+.nextpage
+	jp sendpage
+.failed
+	ld a,C_GRST
+	out (GSCTR),a ;DMA has to be off before the stack is used again
+	ld b,0
+	djnz $
+.stack=$+1
+	ld sp,0
+	ei
+	scf
 	ret
 
 updatestreaminfo
@@ -626,7 +963,7 @@ playmod
 	ret
 
 readdata
-;out: de = past-the-end data pointer
+;fills the whole buffer
 	ld hl,(paddingframecount)
 	ld a,l
 	or h
@@ -647,26 +984,42 @@ readdata
 	add hl,de
 	ld (filechunkcounter),hl
 	ld a,h
-	call updateprogress
-	ld de,(BUFADDR+BUFSIZE)%65536
-	ret
+	jp updateprogress
 
 writepadding
-	ld bc,paddingframedata_end-paddingframedata
-	sub hl,bc
-	ret c
+;hl = number of bytes, not 0
+;de = address
 	push hl
+	ld hl,paddingframedata_end
 paddingframedataptr=$+1
+	ld bc,0
+	sub hl,bc
+	ld bc,hl ;rest of the current frame
+	pop hl
+	sub hl,bc
+	jr nc,.hasspace
+	add hl,bc
+	ld bc,hl
 	ld hl,0
+.hasspace
+	push hl
+	ld hl,(paddingframedataptr)
 	ldir
+	ld (paddingframedataptr),hl
+	ld bc,paddingframedata_end
+	sub hl,bc
+	jr nz,.framecontinues ;the buffer is full
 	ld hl,paddingframedata
 	ld (paddingframedataptr),hl
-paddingframecount=$+1
-	ld hl,0
+	ld hl,(paddingframecount)
 	inc hl
 	ld (paddingframecount),hl
+.framecontinues
 	pop hl
-	jr writepadding
+	ld a,h
+	or l
+	jr nz,writepadding
+	ret
 
 gshardreset
 ;out: b!=0 if got reply from GS, b==0 otherwise
@@ -755,8 +1108,8 @@ TTY2	LD A,(BUFADDR+1082)
 
 gscodereset
 	SC CMDRESET
-	WC
-	ret
+	ld b,50
+	jp wcloop
 
 firstpaddingframedata
 	db 0xFF,0xFB,0x90,0x64,0x00,0x0F,0xF0,0x00,0x00
@@ -814,6 +1167,16 @@ playernamestr
 	db "GS/NeoGS",0
 playerdisabledstr
 	db "disabled!\r\n",0
+gsfailedstr
+	db "NeoGS doesn't answer!",0
+dmaonstr
+	db "DMA",0
+dmafailedstr
+	db "Ports (DMA failed "
+.reason
+	db "?)",0
+nodmastr
+	db "Ports",0
 loadingtitlestr
 	db "Loading tracker module...",0
 modplayerwindowloading
@@ -834,9 +1197,20 @@ smf0errorui
 	CUSTOMUIPRINTTEXT ,12,11,smf0error2str
 	CUSTOMUIDRAWEND
 
+neogsdriveerror1str db "Can't play this file from drive N:",0
+neogsdriveerror2str db "Copy the file to another drive!",0
+
+neogsdriveerrorui
+	CUSTOMUIDRAWWINDOW ,21,8,36,4
+	CUSTOMUIPRINTTEXT ,23,8,errorwindowheaderstr
+	CUSTOMUIPRINTTEXT ,23,10,neogsdriveerror1str
+	CUSTOMUIPRINTTEXT ,23,11,neogsdriveerror2str
+	CUSTOMUIDRAWEND
+
 codectextstr db "Codec:",0
 bitratetextstr db "Bitrate:",0
 modetextstr db "Mode:",0
+uploadtextstr db "Upload:",0
 
 mp3playerwindowui
 	CUSTOMUISETCOLOR ,COLOR_PANEL
@@ -851,6 +1225,9 @@ mp3playerwindowui
 	CUSTOMUIPRINTTEXT ,11,14,codectextstr
 	CUSTOMUIPRINTTEXT ,45,14,modetextstr
 	CUSTOMUIPRINTTEXT ,9,15,bitratetextstr
+	CUSTOMUIPRINTTEXT ,43,15,uploadtextstr
+dmastatustext
+	CUSTOMUIPRINTTEXT ,51,15,nodmastr
 	CUSTOMUISETCOLOR
 	CUSTOMUISEPARATOR ,7,17,66,196,196,196
 	CUSTOMUIVERTICALLINE ,74,9,8
@@ -871,7 +1248,14 @@ currentposition
 	ds 1
 filechunkcounter
 	ds 2
+paddingframecount
+	ds 2
 titlestr
 	ds TITLELENGTH+1
+currentpath
+	ds MAXPATH_sz
+sendpage ;created by initdma
+	ds 256/2*4+3
+	assert $ <= PLAYEREND
 
 	savebin "mp3.bin",begin,end-begin

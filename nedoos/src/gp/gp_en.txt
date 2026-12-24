@@ -83,6 +83,33 @@ the PCB enables the use of a range of VLSI chips. I strongly recommend VS1053b
 for the best sound quality. Production files for NeoGS rev.CM can be found here
 http://svn.zxevo.ru/listing.php?repname=ngs&path=%2Fpcad%2FSolegstar%2F
 
+.mp3, .ogg, .aac and .mid files can't be played on NeoGS from drive N: (the SD
+card in NeoGS). The OS reads this drive with a program that runs on NeoGS
+itself, and the player replaces it with its own. Copy the files to another
+drive.
+
+Fast data transfer to NeoGS (DMA)
+
+The option NeoGS DMA in the player's settings (O key) takes a lot of work off
+the CPU while .mp3, .ogg, .aac and .mid files are played on NeoGS. It is off by
+default.
+
+ATM 8.1 and ZX Evolution work correctly. WARNING! DMA may DAMAGE the computer
+and NeoGS on ATM 7.x and older ATM boards with an adapter from Zorel. During
+DMA the board and NeoGS drive some of the bus signals at the same time. When
+one output is 0 and the other one is 1, they short each other out, and the
+chips may burn. On these boards turn DMA on only after a modification that
+removes this conflict.
+
+The player can't detect whether the board has been modified, so it asks for a
+confirmation when you turn the option on. The option works only on the type of
+computer it was turned on. But the player can't tell two ATM2 boards apart:
+don't move a disk with the option turned on from a modified computer to an
+unmodified one.
+
+The player checks the transfer before the first song. If the data arrives with
+errors, it uses the normal ports and shows "DMA failed" in the player window.
+
 Playing MIDI
 
 If you can't hear music via MIDI UART connection or you only hear single

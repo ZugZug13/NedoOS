@@ -60,7 +60,14 @@ vsversion ds 1 ; NeoGS VS10xx chip version, valid if gsstatus is 2
 sharedpages ds 3
 midinitport dw 0 ;gp.com code that selects the MIDI UART chip, call it before sending
 midsendbyte dw 0 ;gp.com code that sends d to the MIDI UART, cycle-counted, kept out of contended memory
+neogsdma dw 0 ;NEOGSDMA_* or the type of the computer: DMA is switched on, but not tested yet
+dmatarget dw 0 ;NeoGS takes DMA data from all writes to 0x0000..0x3fff, so it is written to these two bytes
 	ends
+
+NEOGSDMA_OFF    = '0'
+NEOGSDMA_TESTED = 'T'
+NEOGSDMA_FAILED = 'F' ;the data arrived wrong, use the ports until GP is restarted
+COMPUTER_ATM2 = 2 ;from OS_GETCONFIG
 
 DEVICE_AY_BIT         = 0
 DEVICE_TURBOSOUND_BIT = 1

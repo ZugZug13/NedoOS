@@ -1,3 +1,5 @@
+; LLM-generated code: the DMA mode (receivedma, .cmdgetdmahash) was written by Claude Opus (Anthropic) in Claude Code
+
 	DEVICE ZXSPECTRUM128
 	include "gsports.asm"
 	include "gscodedefs.asm"
@@ -51,14 +53,21 @@ CLOCKF_VS1053 = ((XTALI_FREQ-8000000+2000)/4000)|SC_MULT_53_40X|SC_ADD_53_00X ;5
 	IF IENABLED
 	ei
 	ENDIF
-	jr .loadloop
+	inc e                                 ;a command between two blocks ends the macro, it may have moved the write pointer
+	dec e
+	jr nz,.loadloop
+	jr .done
 .loaddata
 	in a,(ZXDATRD)
 	ld (de),a
 	inc e
 	jr nz,.loadloop
 	inc d
+.done
 	ENDM
+
+RINGBUFFERPAGE = 2 ;32 KB page
+DMATIMEOUT = 20000000/25/48 ;40 ms in passes of receivedma.waitloop
 
 	org GSPROGSTART
 begin   di
@@ -97,7 +106,7 @@ begin   di
 	and SS_VER_MASK
 	ld (vsversion),a
 ;set an arbitrary writable page for the ring buffer in 0x8000...0xffff
-	ld a,2
+	ld a,RINGBUFFERPAGE
 	out (MPAG),a
 startnewstream
 	call vssoftreset                      ;reset decoder setting SDI to compatibility mode
@@ -368,7 +377,11 @@ vsclockvalue
 
 ngssetfreq
 ;d = frequency constant
+;goes through 10mhz to change one clock bit at a time: straight from 12mhz to 20mhz there could be a few clocks of 24mhz,
+;too fast for the CPU
 	in a,(GSCFG0)
+	or C_10MHZ
+	out (GSCFG0),a
 	and %11001111
 	or d
 	out (GSCFG0),a
@@ -398,7 +411,8 @@ mutemod
 
 processcommand
 	in a,(ZXCMD)
-	cp CMDCOUNT
+	cp CMDDMAON
+	jp z,receivedma
 	jr nc,.cmdreset                       ;received an invalid command, so the player crashed?
 	add a,a
 	ld (.commandtable),a
@@ -412,6 +426,8 @@ processcommand
 	jr .cmdvolumeup
 	jr .cmdvolumedown
 	jr .cmdgetstreaminfo
+	jr .cmdgetdmahash
+	ret                                   ;CMDDMAOFF after a timeout in receivedma, DMA is already off
 .cmdreset
 	ld a,(vsversion)
 	inc a
@@ -428,6 +444,13 @@ processcommand
 	ld a,(vsversion)
 	ATOZX
 	ret
+.cmdgetdmahash
+	ld de,0x8000
+	DATAHASH DMATESTSIZE
+	ld a,l
+	ATOZX
+	ld a,h
+	ATOZX
 .cmdrestartstream
 	ld sp,GSSTACKADDR
 	jp startnewstream
@@ -461,8 +484,58 @@ streaminfobyte=$+1
 	ATOZX
 	ret
 
+receivedma
+;the main CPU writes DMABURSTSIZE bytes straight to the write pointer of the ring buffer. Interrupts are off, the codec
+;plays from its own buffer meanwhile
+;NeoGS mustn't be slower than the main CPU here. Everything else runs at 12mhz: the codec gets its data at a quarter of
+;this clock, at most 3.5mhz are allowed until it doubles its own clock, and that starts with the first mp3 frame
+	push de
+	ld d,C_20MHZ
+	call ngssetfreq
+	pop de
+	ld a,1                                ;DMA module for the main CPU
+	out (DMA_MOD),a
+	ld a,RINGBUFFERPAGE/2
+	out (DMA_HAD),a
+	ld a,d
+	and 0x7f
+	assert RINGBUFFERPAGE%2 == 0
+	out (DMA_MAD),a
+	xor a
+	out (DMA_LAD),a
+	ld a,0x80
+	out (DMA_CST),a
+	out (CLRCBIT),a                       ;now the main CPU may send
+	ld bc,DMATIMEOUT
+.waitloop
+	in a,(ZXSTAT)
+	rrca
+	jr c,.stop
+	dec bc                                ;if the main CPU crashed, it can't be reset while DMA is on
+	ld a,b
+	or c
+	jr nz,.waitloop
+.stop
+	xor a
+	out (DMA_CST),a
+	in a,(ZXCMD)
+	cp CMDDMAOFF
+	jr nz,.notconfirmed
+	out (CLRCBIT),a                       ;answer at once, the main CPU waits with its interrupts off
+.notconfirmed
+	push de
+	ld d,C_12MHZ
+	call ngssetfreq
+	pop de
+	inc d
+	inc d
+	assert DMABURSTSIZE == 2*256
+	set 7,d
+	ret
+
 noper
 	ds 18,0
 	ret
 end
+	assert end <= GSSTACKADDR-256
 	savebin "gscode.bin",begin,end-begin
