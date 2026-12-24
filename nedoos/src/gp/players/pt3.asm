@@ -762,7 +762,7 @@ midplay
 initokstr
 	db "OK\r\n",0
 playernamestr
-	db "ProTracker/SoundTracker/MIDI UART",0
+	db "AY PT/ST/UART",0
 spectrumlabelstr
 	db "Spectrum",0
 velocitylabelstr

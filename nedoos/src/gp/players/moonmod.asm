@@ -336,6 +336,7 @@ modtempmemory equ isplayingmodfile+1
 modinfo MODINFO
 modwaveheaderbuffer = $
 modplayer MODPLAYER
+modheader MODHEADER
 
 	assert $ <= PLAYEREND ;ensure everything is within the player page
 
@@ -346,13 +347,10 @@ s3mplayer S3MPLAYER
 
 	assert $ <= PLAYEREND ;ensure everything is within the player page
 
-	org MODHEADERADDR
-modheader MODHEADER
-
 	org S3MHEADERADDR
 s3mheader S3MHEADER
 
-	assert MODWAVEHEADERBUFFERSIZE <= PLAYEREND-modwaveheaderbuffer
+	assert MODWAVEHEADERBUFFERSIZE <= modheader-modwaveheaderbuffer
 	assert S3MWAVEHEADERBUFFERSIZE <= PLAYEREND-s3mwaveheaderbuffer
 
 	savebin "moonmod.bin",begin,end-begin

@@ -3,6 +3,7 @@
 ; https://gitlab.com/torihino/roboplay/-/blob/master/players/src/mod.c
 
 MODSAMPLECOUNT = 31
+MODOLDSAMPLECOUNT = 15 ;in files without MODHEADER.moduletype
 MODWAVEHEADERBUFFERSIZE = MODSAMPLECOUNT*MOONWAVEHEADERSIZE
 MODSAMPLEDATASTART = MOONRAMWAVETABLESIZE*MOONWAVEHEADERSIZE+MOONSOUNDROMSIZE
 MODPATTERNSTEPCOUNT = 64
@@ -34,6 +35,8 @@ dummy ds 1
 patterntable ds 128
 moduletype ds 4
 	ends
+
+MODMISSINGSAMPLESSIZE = (MODSAMPLECOUNT-MODOLDSAMPLECOUNT)*MODSAMPLEINFO
 
 	struct MODSTEPDATA
 samplenumber ds 1
@@ -116,9 +119,13 @@ modload
 	ld (modloadsamples.filename),de
 	call memorystreamloadfile
 	ret nz
-;map header to MODHEADERADDR
 	ld a,(memorystreampages)
 	SETPGC000
+	ld hl,MODHEADERADDR
+	ld de,modheader
+	ld bc,MODHEADER
+	ld (modloadpatterns.patternsoffset),bc
+	ldir
 	call modparsetype
 	jp nz,memorystreamfree ;sets zf=0
 	ld (modinfo.moduletypestr),de
@@ -199,8 +206,38 @@ modparsetype
 	inc hl
 	ret z
 	djnz .loop
+;files with 15 samples have a pattern cell there, it starts with a byte below 16
+	ld a,(modheader.moduletype)
+	cp 16
+	jr nc,.unsupported
+	ld hl,MODHEADER.moduletype-MODMISSINGSAMPLESSIZE
+	ld (modloadpatterns.patternsoffset),hl
+;clear the missing samples and copy what is after them
+	ld hl,modheader.songlength-MODMISSINGSAMPLESSIZE
+	ld de,modheader.songlength-MODMISSINGSAMPLESSIZE+1
+	ld bc,MODMISSINGSAMPLESSIZE-1
+	ld (hl),0
+	ldir
+	ld hl,MODHEADERADDR+MODHEADER.songlength-MODMISSINGSAMPLESSIZE
+	ld bc,MODHEADER.moduletype-MODHEADER.songlength
+	ldir
+;repeat points are in bytes, make them words
+	ld ix,modheader.samples
+	ld de,MODSAMPLEINFO
+	ld b,MODOLDSAMPLECOUNT
+.repeatpointloop
+	srl (ix+MODSAMPLEINFO.samplerepeatpoint+0)
+	rr (ix+MODSAMPLEINFO.samplerepeatpoint+1)
+	add ix,de
+	djnz .repeatpointloop
+	ld de,soundtrackerstr
+	ld a,4
+	cp a ;sets zf=1
+	ret
+.unsupported
 	ld hl,modbadsignatureerrorstr
 	ld (ERRORSTRINGADDR),hl
+	or a ;sets zf=0
 	ret
 
 modbadsignatureerrorstr
@@ -216,6 +253,8 @@ modplay
 	ld a,(modinfo.channelcount)
 	ld bc,MODCHANNEL
 	call modwritevoices
+	ld a,(modperiodlookuppage)
+	SETPGC000
 	ld a,(modplayer.speedstep)
 	dec a
 	jp nz,.tn
@@ -553,7 +592,8 @@ modloadpatterns
 	djnz .patsizeloop
 	ld bc,hl
 	ld de,0
-	ld hl,MODHEADER
+.patternsoffset=$+1
+	ld hl,0
 	ld ix,modinfo.patternaddrs
 	ld a,(modinfo.patterncount)
 .patdataloop
@@ -1402,11 +1442,10 @@ modsetsamplenumber
 modsetfrequency
 ;iy = channel data
 ;hl = period
+;the period lookup page has to be at 0xc000
 	bit MODSAMPLEHALVEDBIT,(iy+MODCHANNEL.playingfinetune)
 	jr z,$+3
 	add hl,hl
-	ld a,(modperiodlookuppage)
-	SETPGC000
 	ld a,h
 	cp 0x04
 	jp c,.firsthalf
@@ -1420,13 +1459,11 @@ modsetfrequency
 	add hl,hl
 	add hl,hl
 .sampletable
-	ld de,MODHEADERADDR-2
+	ld de,0xc000-2
 	add hl,de
 	ld d,(hl)
 	inc hl
 	ld l,(hl)
-	ld a,(memorystreampages)
-	SETPGC000
 	ld (iy+MODCHANNEL.voice.frequency),d
 	ld (iy+MODCHANNEL.voice.frequency+1),l
 	ret
@@ -1590,8 +1627,9 @@ modtypetable
 	db "20CH",20 : dw fasttrackerstr
 	db "22CH",22 : dw fasttrackerstr
 	db "24CH",24 : dw fasttrackerstr
-modtypecount = ($-modtypetable)/5
+modtypecount = ($-modtypetable)/7
 
+soundtrackerstr db "SoundTracker",0
 protrackerstr db "ProTracker",0
 startrekkerstr db "StarTrekker",0
 fasttrackerstr db "FastTracker",0
