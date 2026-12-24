@@ -66,7 +66,8 @@ dmatarget dw 0 ;NeoGS takes DMA data from all writes to 0x0000..0x3fff, so it is
 
 NEOGSDMA_OFF    = '0'
 NEOGSDMA_TESTED = 'T'
-NEOGSDMA_FAILED = 'F' ;the data arrived wrong, use the ports until GP is restarted
+NEOGSDMA_FAILED = 0x40 ;plus the digit of the reason, see disabledma in mp3.asm: use the ports until GP is restarted
+	assert NEOGSDMA_FAILED+'0' > NEOGSDMA_TESTED ;selecttransfermode checks for a failure with jr nc
 COMPUTER_ATM2 = 2 ;from OS_GETCONFIG
 
 DEVICE_AY_BIT         = 0

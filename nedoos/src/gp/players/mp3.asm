@@ -1,6 +1,7 @@
 ; Player for NeoGS decoder chip (also GS/NeoGS .mod player)
 ; Supports a range of VLSI decoders: VS1001, VS1011, VS1003, VS1033, VS1053
-; LLM-generated code: the DMA mode (*dma*) was written by Claude Opus (Anthropic) in Claude Code
+; Also SMF and Recomposer (RCP) player for the real-time MIDI mode of VS1003, VS1033 and VS1053
+; LLM-generated code: the DMA mode (*dma*) and the MIDI part (*mid*) were written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -16,6 +17,15 @@ DMABURSTSPERFRAME = 6 ;11 ms on ATM2, the slowest computer: has to end before th
 	assert BUFSIZE%DMABURSTSIZE == 0
 UIPOLLSIZE = 4096 ;when the ports are used, GP gets control at least once per this many bytes. Has to be a power of 2
 	assert BUFSIZE%UIPOLLSIZE == 0
+
+TITLELENGTH = 64
+MEMORYSTREAMMAXPAGES = 210
+MEMORYSTREAMERRORMASK = 255
+SMFMAXTRACKS = 64
+smftitlebuffer equ titlestr
+smftitlelength equ TITLELENGTH
+MIDVISUALIZERLIMIT = 8 ;events and bars per frame, as in pt3.asm: midsongplay never catches up, so drawing must not make a frame late
+	assert MIDVISUALIZERLIMIT <= 127 ;isvisualizertimeup.left is signed
 
 	macro WAITGSCOMMAND failaddr
 ;waits until NeoGS has taken the command. No writes to memory, so it works while DMA is on
@@ -44,6 +54,9 @@ FILETYPE_MID = 3
 isfilesupported
 ;cde = file extension
 ;out: zf=1 if this player can handle the file and the sound hardware is available, zf=0 otherwise
+	call ismidfile
+.disablemid=$+1
+	jr z,.checkmid
 	ld a,c
 	cp 'o'
 	jp nz,.checkaac
@@ -58,10 +71,10 @@ isfilesupported
 	ret
 .checkaac
 	cp 'a'
-	jp nz,.checkmp3modmid
+	jp nz,.checkmp3mod
 	ld hl,'ac'
 	sbc hl,de
-	jp nz,.checkmp3modmid
+	jp nz,.checkmp3mod
 	ld a,(vsversion)
 	cp SS_VER_VS1053
 	jr z,.initmp3vars
@@ -70,17 +83,13 @@ isfilesupported
 	cp SS_VER_VS1063
 	jr z,.initmp3vars
 	ret
-.checkmp3modmid
+.checkmp3mod
 	cp 'm'
 	ret nz
 	ld hl,'od'
 	sbc hl,de
 .disablemod=$+1
 	jr z,.initmodvars
-	ld hl,'id'
-	sub hl,de
-.disablemid=$+1
-	jr z,.checkmid
 	ld hl,'p3'
 	sub hl,de
 	ret nz
@@ -103,11 +112,9 @@ isfilesupported
 	cp SS_VER_VS1003
 	jr z,.initmidvars
 	cp SS_VER_VS1033
-	jr z,.initmidvars
-	cp SS_VER_VS1103
 	ret nz
 .initmidvars
-	ld hl,midiplayerwindowui
+	ld hl,midiplayerwindowloading
 	ld (CUSTOMUIADDR),hl
 	ld a,FILETYPE_MID
 	ld (filetype),a
@@ -115,6 +122,7 @@ isfilesupported
 
 cleanupvars
 ;out: zf=0 so this function can be used as error handler
+	call visualizerstop
 	xor a
 	ld (titlestr),a
 	ld (filechunkcounter+0),a
@@ -165,6 +173,7 @@ playerinit
 ;ix = GPSETTINGS
 ;a = player page
 ;out: zf=1 if init is successful, hl=init message
+;the variables overlay the card tables, so nothing may write to them before initcardtables has copied the tables
 	ld (.settingsaddr),ix
 	ld a,(ix+GPSETTINGS.sharedpages)
 	ld (page8000),a
@@ -174,8 +183,7 @@ playerinit
 	ld (drawloadingprogress.callback),hl
 	ld hl,(ix+GPSETTINGS.drawcustomui)
 	ld (drawcustomui.callback),hl
-	call initdma
-	call cleanupvars
+	call visualizerinit
 ;detect the device only once, later inits use the result stored in GPSETTINGS
 	ld a,(ix+GPSETTINGS.gsstatus)
 	or a
@@ -192,6 +200,8 @@ playerinit
 	ld a,1
 	jr c,.storestatus
 ;get chip id
+	ld hl,cardtables+(gscode-0xc000) ;in the player file as loaded
+	ld de,gscode_end-gscode
 	call gsstartcode
 	SC CMDGETCHIPID
 	WC
@@ -232,23 +242,50 @@ playerinit
 	xor a
 	ld (isfilesupported.disablemod),a
 	call checkmididevicesettings
-	xor a
 	ld hl,ngsinitokstr
-	ret
+	jr initcardtables
 .initgsonly
 	call ismodenabled
 	ld hl,playerdisabledstr
 	ret nz
 	ld hl,isfilesupportedgsonly
 	ld (ISFILESUPPORTEDPROCADDR),hl
-	xor a
 	ld hl,gsinitokstr
+initcardtables
+;the last part of playerinit: moves the card tables to their own page, then sets up the variables
+;ix = GPSETTINGS
+;hl = init message
+;out: zf=1 if successful, hl = init message
+	push hl
+	push ix
+	OS_NEWPAGE
+	pop ix
+	pop hl
+	or a
+	jr z,.haspage
+	ld hl,outofmemorystr
+	ret
+.haspage
+	push hl
+	ld a,e
+	push af
+	SETPGC000
+	ld hl,cardtables
+	ld de,0xc000
+	ld bc,cardtablesend-cardtables
+	ldir
+	pop af
+	ld (cardtablespage),a
+	call initdma
+	call cleanupvars
+	pop hl
+	xor a
 	ret
 
 playerdeinit
-	ret
-
-playerredraw
+cardtablespage=$+1
+	ld e,0
+	OS_DELPAGE
 	ret
 
 musicload
@@ -274,6 +311,9 @@ gsanswers=$+1
 	call setdefaultstreaminfoui
 .skipmp3setup
 	pop de
+	ld a,(filetype)
+	cp FILETYPE_MID
+	jp z,loadmid
 	call openstream_file
 	or a
 	jp nz,cleanupvars
@@ -286,30 +326,12 @@ pageC000=$+1
 	ld a,(filetype)
 	cp FILETYPE_MOD
 	jp z,loadmod
-	cp FILETYPE_MID
-	jr nz,.skipmidicheck
-	ld hl,16
-	ld de,BUFADDR
-	call readstream_file
-	call checksmf0
-	jr z,.donemidicheck
-	ld hl,smf0errorui | 0x8000
-	ld (ERRORSTRINGADDR),hl
-	call closestream_file
-	jp cleanupvars
-.donemidicheck
-	ld a,(filehandle)
-	ld b,a
-	ld hl,0
-	ld de,hl
-	OS_SEEKHANDLE
-.skipmidicheck
 	ld a,(filehandle)
 	ld b,a
 	OS_GETFILESIZE
 	ld a,e
 	call setprogressdelta
-	call gsstartcode
+	call startstreamcode
 	call selecttransfermode
 	jp nz,gsfailederror.closefile
 	ld hl,firstpaddingframedata
@@ -345,21 +367,172 @@ isonneogsdrive
 	cp 'n'
 	ret
 
-checksmf0
-	ld hl,(BUFADDR)
-	ld de,"TM"
-	sub de,hl
-	ret nz
-	ld hl,(BUFADDR+2)
-	ld de,"dh"
-	sbc de,hl
-	ret nz
-	ld hl,(BUFADDR+8)
-	ld de,0
-	sbc hl,de	
+loadmid
+;de = file name
+;out: hl = device mask, zf=1 if the file is ready for playing, zf=0 otherwise
+	call memorystreamloadfile
+	ld hl,loadingerrorstr
+	jr nz,.error
+	ld a,(cardtablespage) ;rcpplayer is there
+	SETPGC000
+	call midsongload
+	jr nz,.error
+	call startmidicode
+	jr z,.nocard
+	call midprintinfo
+	call midstartvisualizer
+	ld hl,DEVICE_NEOGS_MASK
+	xor a
+	ret
+.error
+	ld (ERRORSTRINGADDR),hl
+	ld a,(memorystreamerrorcode)
+	or a
+	call z,memorystreamfree ;a failed memorystreamloadfile has freed its pages already
+	jp cleanupvars
+.nocard
+	call memorystreamfree
+	jp gsfailederror
+
+startmidicode
+;starts midicode on the card and switches the codec to its MIDI mode
+;out: zf=0 if successful, zf=1 if NeoGS doesn't answer
+	ld (midsendbyte.stack),sp
+	xor a
+	ld (isdmaon),a
+	ld a,(cardtablespage)
+	SETPGC000
+	ld hl,midicode
+	ld de,midicode_end-midicode
+	call gsstartcode
+	ld a,(vsversion)
+	ld hl,vs1053miditable
+	ld de,vs1053miditablesize
+	cp SS_VER_VS1053
+	jr z,.sendloop
+	ld hl,vs1003miditable
+	ld de,vs1003miditablesize
+	cp SS_VER_VS1003
+	jr z,.sendloop
+	ld hl,vs1033miditable
+	ld de,vs1033miditablesize
+.sendloop
+	ld a,(hl)
+	inc hl
+	call midsendbyte
+	dec de
+	ld a,d
+	or e
+	jr nz,.sendloop
+;the time that the codec needs to start isn't documented, 100 milliseconds were enough in tests
+	ld b,5
+.waitloop
+	push bc
+	YIELD
+	pop bc
+	djnz .waitloop
+	or 1
 	ret
 
-TITLELENGTH = 64
+midplay
+;one frame
+;out: zf=0 if still playing, zf=1 otherwise
+	ld (midsendbyte.stack),sp
+	YIELD
+	ld a,(cardtablespage) ;rcpplayer is there
+	SETPGC000
+	ld a,MIDVISUALIZERLIMIT
+	ld (isvisualizertimeup.left),a
+	call midsongplay
+	ret z
+	call midupdateui
+	call visualizerdraw
+	or 1
+	ret
+
+isvisualizertimeup
+;hl = address of the level of the bar to draw
+;out: cf=1 if no more bars can be drawn in this frame, otherwise the limit of the bar is cleared for the next notes
+;keeps bc, de, hl
+.left=$+1 ;bars left, smfchannelevent counts it down too
+	ld a,0
+	dec a
+	ld (.left),a
+	rla
+	ret c
+	dec hl
+	ld (hl),0
+	inc hl
+	ret
+
+smfchannelevent
+;b = status, c = data 1, d = data 2 (3-byte events), e = channel
+	ld hl,isvisualizertimeup.left
+	dec (hl)
+	ld a,b
+	and 0xf0
+	cp 0x90
+	call z,midmarknote
+midsendevent
+;b = status, c = data 1, d = data 2 (3-byte events)
+;keeps bc, de, hl
+	ld a,b
+	and 0xf0
+	cp 0xa0
+	ret z ;the codec doesn't support aftertouch
+	cp 0xd0
+	ret z
+	cp 0xc0
+	push af
+	ld a,b
+	call midsendbyte
+	ld a,c
+	call midsendbyte
+	pop af
+	ret z
+	ld a,d
+midsendbyte
+;a = byte
+;keeps bc, de, hl
+;if NeoGS doesn't answer, midplay or startmidicode ends with zf=1
+	out (GSDAT),a
+	push de
+	ld de,0
+.waitloop
+	in a,(GSCOM)
+	rlca
+	jr nc,.taken
+	dec de
+	ld a,d
+	or e
+	jr nz,.waitloop
+.stack=$+1
+	ld sp,0
+	jp gsfailed
+.taken
+	pop de
+	ret
+
+smfdrumchannel
+;d = 0 for a melodic channel, otherwise a drum channel, e = channel
+	ld a,d
+	or a
+	ld d,0x79 ;the melodic bank of the codec
+	jr z,$+3
+	dec d ;the drum bank
+	ld a,0xb0
+	or e
+	ld b,a
+	ld c,0 ;bank select
+	call midsendevent
+	ld a,b
+	add a,0xc0-0xb0
+	ld b,a ;program change, on many devices a bank select has no effect without it
+	jr midsendevent
+
+smfsysexbyte
+;the codec can't skip system exclusive messages, so they aren't sent
+	ret
 
 loadmod
 ;setup loading progress
@@ -474,27 +647,23 @@ drawloadingprogress
 .callback=$+1
 	jp 0
 
-drawcustomui
-.callback=$+1
-	jp 0
-
 musicunload
 	ld hl,cleanupvars
 	push hl
 	ld a,(filetype)
 	cp FILETYPE_MOD
 	jr z,.unloadmod
-	call closestream_file
-	ld a,(filetype)
 	cp FILETYPE_MID
-;gscodereset didn't always work for extremely slow MIDI streams
-;wait until the firmware has started, uploading the player code for the next song too early hangs
-	jp z,restartgs
+	jr z,.unloadmid
+	call closestream_file
 	call gscodereset
 	ld a,b
 	or a
 	ret nz
 	jp restartgs ;no reply
+.unloadmid
+	call memorystreamfree
+	jp restartgs ;resets the codec too, this ends all notes and the MIDI mode
 .unloadmod
 ;warm reset
 	SC 0xf3
@@ -507,6 +676,8 @@ filetype=$+1
 	ld a,0
 	cp FILETYPE_MOD
 	jp z,playmod
+	cp FILETYPE_MID
+	jp z,midplay
 isdmaon=$+1
 	ld a,0
 	or a
@@ -631,9 +802,9 @@ gsfailed
 
 disabledma
 ;a = reason: '1' no answer during the test, '2' wrong data during the test, '3' no answer during a song
-	ld (dmafailedstr.reason),a
+	add a,NEOGSDMA_FAILED
 	ld hl,(selecttransfermode.setting)
-	ld (hl),NEOGSDMA_FAILED
+	ld (hl),a
 	ret
 
 restartgs
@@ -736,8 +907,8 @@ selecttransfermode
 	ld a,(hl)
 	cp NEOGSDMA_OFF
 	ret z
-	cp NEOGSDMA_FAILED
-	jr z,.showfailure
+	cp NEOGSDMA_FAILED+'0'
+	jr nc,.showfailure
 	cp NEOGSDMA_TESTED
 	jr z,.usedma
 	call testdma
@@ -753,8 +924,12 @@ selecttransfermode
 	call disabledma
 	call restartgs
 	jr z,.dead
-	call gsstartcode
+	call startstreamcode
 .showfailure
+	ld hl,(.setting)
+	ld a,(hl)
+	sub NEOGSDMA_FAILED
+	ld (dmafailedstr.reason),a
 	ld hl,dmafailedstr
 .setstatus
 	ld (dmastatustext+CUSTOMUIPRINTTEXT.straddr),hl
@@ -1042,9 +1217,22 @@ wcloop
 	jr c,wcloop
 	ret
 
-gsstartcode
-	ld bc,GSDAT
+startstreamcode
+;starts gscode on the card. The page of the file buffer is at 0xc000 afterwards
+	ld a,(cardtablespage)
+	SETPGC000
+	ld hl,gscode
 	ld de,gscode_end-gscode
+	call gsstartcode
+	ld a,(pageC000)
+	SETPGC000
+	ret
+
+gsstartcode
+;hl = program for the card
+;de = its size
+	push hl
+	ld bc,GSDAT
 	ld hl,GSPROGSTART
 	out (c),e
 	SC 0x14
@@ -1056,7 +1244,7 @@ gsstartcode
 	out (c),h
 	WD
 ;start upload
-	ld hl,gscode
+	pop hl
 .uploadloop
 	outi
 	WD
@@ -1127,13 +1315,15 @@ paddingframedata
 	ds 381,0x55
 paddingframedata_end
 
-
-gscode
-	incbin "gscode.bin"
-gscode_end
-
 	include "../_sdk/file.asm"
+	include "common/memorystream.asm"
+	include "common/muldiv.asm"
+	include "common/decimal.asm"
+	include "common/barvisualizer.asm"
 	include "progress.asm"
+	include "common/smf.asm"
+	include "common/rcp.asm"
+	include "moonmid/ui.asm"
 
 SS_VER_VS1001 = 0x00
 SS_VER_VS1011 = 0x10
@@ -1169,6 +1359,12 @@ playerdisabledstr
 	db "disabled!\r\n",0
 gsfailedstr
 	db "NeoGS doesn't answer!",0
+outofmemorystr
+	db "Out of memory!",0
+loadingerrorstr
+	db "Unable to load the file!",0
+visualizerlabelstr
+	db "Note Velocity",0
 dmaonstr
 	db "DMA",0
 dmafailedstr
@@ -1183,20 +1379,8 @@ modplayerwindowloading
 	PROGRESSIVELOADINGWINDOWTEMPLATE loadingtitlestr,musicprogress+1
 modplayerwindowui
 	PROGRESSIVEPLAYERWINDOWTEMPLATE titlestr,musicprogress+1
-midiplayerwindowui
-	PLAYERWINDOWTEMPLATE 0
 
-smf0error1str db "MIDI file must be in SMF format 0! Please convert it using",0
-smf0error2str db "GN1:0 MIDI Converter http://www.gnmidi.com/gn1to0.zip",0
 errorwindowheaderstr db "Error",0
-
-smf0errorui
-	CUSTOMUIDRAWWINDOW ,7,8,60,4
-	CUSTOMUIPRINTTEXT ,9,8,errorwindowheaderstr
-	CUSTOMUIPRINTTEXT ,9,10,smf0error1str
-	CUSTOMUIPRINTTEXT ,12,11,smf0error2str
-	CUSTOMUIDRAWEND
-
 neogsdriveerror1str db "Can't play this file from drive N:",0
 neogsdriveerror2str db "Copy the file to another drive!",0
 
@@ -1242,8 +1426,24 @@ bitrateonlyui
 mp3bitratetext
 	CUSTOMUIPRINTTEXT ,18,15,emptyfieldstr
 	CUSTOMUIDRAWEND
+
+cardtables ;what is only sent to the card
+	DISP 0xc000
+gscode
+	incbin "gscode.bin"
+gscode_end
+midicode
+	incbin "midicode.bin"
+midicode_end
+	include "ngsdec/rtmidi.asm"
+cardtablesfree = $
+	ENT
+cardtablesend
 end
 
+	savebin "mp3.bin",begin,end-begin
+
+	org cardtables
 currentposition
 	ds 1
 filechunkcounter
@@ -1256,6 +1456,12 @@ currentpath
 	ds MAXPATH_sz
 sendpage ;created by initdma
 	ds 256/2*4+3
+smfinfo SMFINFO
+smfplayer SMFPLAYER
+	align 256 ;see moonmid/ui.asm
+midui MIDUI
 	assert $ <= PLAYEREND
 
-	savebin "mp3.bin",begin,end-begin
+	org cardtablesfree ;in the page of the card tables, behind them
+rcpplayer RCPPLAYER
+	assert $ <= 0x10000

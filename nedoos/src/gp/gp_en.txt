@@ -6,7 +6,7 @@ Supported formats:
  - mp3  NeoGS
  - mid  MoonSound, NeoGS rev.CM with VLSI VS1003/VS1033/VS1053 decoder chip,
         MIDI UART connected to AY port A.2 (e.g. MultiSound) or to YM2608
- - rcp  MoonSound, MIDI UART (Recomposer files)
+ - rcp  same as mid (Recomposer files)
  - r36  same as rcp
  - sc5  same as rcp
  - ogg  NeoGS rev.CM with VLSI VS1053/VS1063 decoder chip
@@ -83,15 +83,15 @@ the PCB enables the use of a range of VLSI chips. I strongly recommend VS1053b
 for the best sound quality. Production files for NeoGS rev.CM can be found here
 http://svn.zxevo.ru/listing.php?repname=ngs&path=%2Fpcad%2FSolegstar%2F
 
-.mp3, .ogg, .aac and .mid files can't be played on NeoGS from drive N: (the SD
-card in NeoGS). The OS reads this drive with a program that runs on NeoGS
-itself, and the player replaces it with its own. Copy the files to another
-drive.
+.mp3, .ogg, .aac, .mid, .rcp, .r36 and .sc5 files can't be played on NeoGS from
+drive N: (the SD card in NeoGS). The OS reads this drive with a program that
+runs on NeoGS itself, and the player replaces it with its own. Copy the files
+to another drive.
 
 Fast data transfer to NeoGS (DMA)
 
 The option NeoGS DMA in the player's settings (O key) takes a lot of work off
-the CPU while .mp3, .ogg, .aac and .mid files are played on NeoGS. It is off by
+the CPU while .mp3, .ogg and .aac files are played on NeoGS. It is off by
 default.
 
 ATM 8.1 and ZX Evolution work correctly. WARNING! DMA may DAMAGE the computer
@@ -120,16 +120,11 @@ By default, the player selects value of UART delay automatically depending on
 CPU speed, but there can be inaccuracies leading to incorrect transfer rate
 different from the 31250 baud required by MIDI protocol.
 
-MoonSound and MIDI UART play SMF 0 and SMF 1 files without conversion.
-VLSI codecs only support MIDI format 0 (SMF 0) because SMF 1 and SMF 2 can't
-be streamed and must be preloaded entirely. The main difference between these
-formats is how notes are structured. Unfortunately, this player doesn't convert
-MIDI to SMF 0 automatically, so for NeoGS you'd have to convert MIDI files to
-SMF 0 offline using GN1:0 MIDI Converter (or a similar program)
-http://www.gnmidi.com/gn1to0.zip
+All devices play SMF 0 and SMF 1 files without conversion, and also Recomposer
+files (.rcp, .r36, .sc5). VLSI codecs don't understand SysEx messages, so the
+player doesn't send them to NeoGS.
 
-MoonSound and MIDI UART also play Recomposer files (.rcp, .r36, .sc5), NeoGS
-can't play them. A song that repeats endlessly is played twice, then it ends.
+A Recomposer song that repeats endlessly is played twice, then it ends.
 Only the channels of MIDI port A are played. Songs written for Roland MT-32
 play with wrong instruments on other devices.
 

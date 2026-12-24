@@ -4,6 +4,7 @@ rem paths in the sources are relative to this folder or to the source file, all 
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/mwm.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/pt3.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/ngsdec/gscode.asm
+sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/ngsdec/midicode.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/mp3.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/vgm.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/moonmod.asm
