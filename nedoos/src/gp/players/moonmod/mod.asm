@@ -10,11 +10,17 @@ MODSTEPDATASIZE = 4
 MODMAXPATTERNS = 128
 MODMAXCHANNELS = 24
 MODHEADERADDR = 0xc000
+MODMINPERIOD = 1
+MODMAXPERIOD = 6999
+MODMINPROTRACKERPERIOD = 113 ;slides in 4 channel modules stop at these two
+MODMAXPROTRACKERPERIOD = 856
+MODSAMPLEHALVEDBIT = 4 ;MODSAMPLEINFO.finetune, set by the loader: every other byte was skipped to fit 64KB OPL4 limit
+MODSAMPLEEMPTYBIT = 5 ;MODSAMPLEINFO.finetune, set by the loader
 
 	struct MODSAMPLEINFO
 samplename ds 22
 samplelength ds 2
-finetune ds 1
+finetune ds 1 ;the loader clears the high half and puts MODSAMPLE*BIT there
 volume ds 1
 samplerepeatpoint ds 2
 samplerepeatlength ds 2
@@ -58,21 +64,21 @@ pankeyon ds 1 ;register 0x68 as written
 index ds 1
 voice MODVOICE
 samplenumber ds 1
-oldsamplenumber ds 1
-notenumberperiod ds 2
+oldsamplenumber ds 1 ;the sample that plays, 0 = no note yet
+playingfinetune ds 1 ;its MODSAMPLEHALVEDBIT
 period ds 2
 volume ds 1
-tempcommand ds 2
+tempcommand ds 1 ;ticks left until retrigger, note cut or delayed note
+toneportatarget ds 2 ;0 = no slide
 pitchbendspeed ds 1
 vibratocommand ds 1
 vibratotableposition ds 1
 tremolocommand ds 1
 tremolotableposition ds 1
-wavecontrol ds 1
+wavecontrol ds 1 ;low half for vibrato, high half for tremolo: bits 0-1 = waveform, bit 2 = notes don't restart it
 patternloopstart ds 1
 patternloopcount ds 1
-samplefinetune ds 1
-finetuneoverride ds 1
+samplefinetune ds 1 ;MODSAMPLEINFO.finetune of samplenumber, E5x changes the low half
 	ends
 
 	struct MODINFO
@@ -85,9 +91,17 @@ samplesizesinkb ds 2
 samplecount ds 1
 	ends
 
+MODJUMPLOOP = 1 ;continue at loopstep
+MODJUMPPOSITION = 2 ;continue at nextpatternstepindex of nextpatterntableindex
+	assert MODJUMPLOOP == 1 && MODJUMPPOSITION > MODJUMPLOOP ;modload and .doexteff6 set 1, modreadstepdata compares; use the names there if this changes
+
 	struct MODPLAYER
 patterntableindex ds 1
 patternstepindex ds 1
+nextpatterntableindex ds 1
+nextpatternstepindex ds 1
+loopstep ds 1
+jumptype ds 1 ;MODJUMP* after the current step and its delay, 0 = go on with the next step
 arpeggio ds 1
 patterndelay ds 1
 speed ds 1
@@ -109,6 +123,13 @@ modload
 	jp nz,memorystreamfree ;sets zf=0
 	ld (modinfo.moduletypestr),de
 	ld (modinfo.channelcount),a
+;E5x of FastTracker has 8 in the middle
+	ld hl,fasttrackerstr
+	sub hl,de
+	ld a,8
+	jr z,$+3
+	xor a
+	ld (modhandlecommandT0.finetunexor),a
 	ld a,(modheader.songlength)
 	ld (modinfo.songlength),a
 	call opl4init
@@ -129,7 +150,6 @@ modload
 	ld (iy+MODCHANNEL.index),c
 	ld hl,508
 	ld (iy+MODCHANNEL.period),hl
-	ld (iy+MODCHANNEL.notenumberperiod),hl
 	ld a,c
 	and 3
 	get_array_value a,moddefaultpanning
@@ -141,12 +161,11 @@ modload
 ;init globals
 	ld a,125
 	call modsetbpm
-	xor a
-	call modsetnextstep
 	ld a,6
 	ld (modplayer.speed),a
 	ld a,1
 	ld (modplayer.speedstep),a
+	ld (modplayer.jumptype),a ;MODJUMPLOOP to step 0 of position 0
 	xor a
 	ret
 
@@ -215,14 +234,13 @@ modplay
 	ld a,(modinfo.channelcount)
 .t0loop
 	push af
-	ld (iy+MODCHANNEL.finetuneoverride),0
 	call modsetsample
 	call modhandlecommandT0
 	ld d,(ix+MODSTEPDATA.effectcommand)
 	ld e,(ix+MODSTEPDATA.extendedcommand)
 	ld hl,0x0e0d
 	sub hl,de
-	jr z,.finalizenote
+	jr z,.finalizenote ;modhandlecommandTN will start the note
 	call modnewnote
 	ld a,(ix+MODSTEPDATA.effectcommand)
 	cp 0x0e
@@ -234,6 +252,9 @@ modplay
 	cp 2
 	call z,modportadown
 .finalizenote
+;every step starts with the real pitch and volume, vibrato, arpeggio and tremolo of the previous one end here
+	ld hl,(iy+MODCHANNEL.period)
+	call modsetfrequency
 	ld a,(iy+MODCHANNEL.volume)
 	call modsetvolume
 	ld de,MODSTEPDATA
@@ -326,11 +347,17 @@ modloadsamples
 	push bc
 	ld h,(ix+MODSAMPLEINFO.samplelength+0)
 	ld l,(ix+MODSAMPLEINFO.samplelength+1)
-	bit 7,h
-	jr z,.lessthan64k
-;set the bit indicating that sample's data is halved to fit 64KB OPL4 limit
-	set 4,(ix+MODSAMPLEINFO.finetune)
-.lessthan64k
+	ld a,(ix+MODSAMPLEINFO.finetune)
+	and 15
+	ld e,a
+	ld a,h
+	or l
+	jr nz,$+4
+	set MODSAMPLEEMPTYBIT,e
+	bit 7,h ;zf=1 if less than 64KB, stays until the lengths are ready
+	jr z,$+4
+	set MODSAMPLEHALVEDBIT,e
+	ld (ix+MODSAMPLEINFO.finetune),e
 	jr nz,$+3
 	add hl,hl
 	ld (.samplelength),hl
@@ -344,16 +371,32 @@ modloadsamples
 	jr nz,$+3
 	add hl,hl
 	ex de,hl
-	ld hl,-5
+;de = loop length, make it end with the sample
+	ld hl,(.samplelength)
+	sub hl,bc
+	jr c,.noloop
+	sbc hl,de ;cf=0
+	jr nc,.looplengthvalid
 	add hl,de
-	sbc a,a
+	ex de,hl
+.looplengthvalid
+;a loop needs 2 data samples, at the start of the sample 2 mean no loop
+	ld a,e
+	and 0xfe
+	or d
+	jr z,.noloop
+	ld a,e
+	and 0xfc
+	or d
+	or b
+	or c
+	jr z,.noloop
 	ex de,hl
 	add hl,bc
 	dec hl
 	ex de,hl
-	or b
-	or c
-	jr nz,.hasvalidloop
+	jr .hasvalidloop
+.noloop
 	ld de,(.samplelength)
 ;End-address and loop-address must be at least one data sample apart.
 ;I'm duplicating the last sample in order to stay within initialized data bounds.
@@ -399,7 +442,7 @@ modloadsamples
 	ld c,b
 	ld b,a
 	xor a
-	bit 4,(ix+MODSAMPLEINFO.finetune)
+	bit MODSAMPLEHALVEDBIT,(ix+MODSAMPLEINFO.finetune)
 	jr z,$+4
 	ld a,0x23 ;'inc hl' to upload every other byte
 	ld (.skipbyteop),a
@@ -542,17 +585,6 @@ modloadpatterns
 	xor a
 	ret
 
-modgetnextpatternindex
-;output: a = pattern index
-	ld a,(modplayer.patterntableindex)
-	inc a
-	ld hl,modheader.songlength
-	cp (hl)
-	jr c,$+3
-	xor a
-	ld (modplayer.patterntableindex),a
-	ret
-
 modgetpatternpos
 ;a = pattern index
 ;out: dehl = file stream position
@@ -576,15 +608,13 @@ modgetpatternpos
 	ld hl,bc
 	ret
 
-modsetnextstep
+modseekstep
 ;a = step index
-;output: memory stream at patterntableindex/patternstepindex
-	dec a ;save decremented patternstepindex to cancel out its increment in T0
-	ld (modplayer.patternstepindex),a
+;output: memory stream at this step of patterntableindex
+	push af
 	ld a,(modplayer.patterntableindex)
 	call modgetpatternpos
-	ld a,(modplayer.patternstepindex)
-	inc a
+	pop af
 	ld b,0
 	add a,a
 	rl b
@@ -602,16 +632,36 @@ modsetnextstep
 modreadstepdata
 ;input: memory stream
 ;output: filled stepdatabuffer, memory stream at next pattern step
+	ld a,(modplayer.jumptype)
+	cp MODJUMPLOOP
+	ld a,(modplayer.loopstep)
+	jr z,.seek
+	jr nc,.nextposition
 	ld a,(modplayer.patternstepindex)
 	inc a
 	cp MODPATTERNSTEPCOUNT
 	jr c,.nextpatternstep
-	call modgetnextpatternindex
-	call modgetpatternpos
-	call memorystreamseek
+.nextposition
+	ld a,(modplayer.nextpatterntableindex)
+	ld hl,modheader.songlength
+	cp (hl)
+	jr c,$+3
 	xor a
+	ld (modplayer.patterntableindex),a
+	ld a,(modplayer.nextpatternstepindex)
+.seek
+	push af
+	call modseekstep
+	pop af
 .nextpatternstep
 	ld (modplayer.patternstepindex),a
+;the new step has no jump yet
+	ld a,(modplayer.patterntableindex)
+	inc a
+	ld (modplayer.nextpatterntableindex),a
+	xor a
+	ld (modplayer.nextpatternstepindex),a
+	ld (modplayer.jumptype),a
 ;read step data
 	ld ix,modplayer.stepdatabuffer
 	ld hl,(memorystreamcurrentaddr)
@@ -675,9 +725,9 @@ modhandlecommandT0
 	jp .doeffect8 ; 8 [Pan]
 	ret : ds 2    ; 9 [Sample Offset]
 	ret : ds 2    ; A [Volume Slide]
-	ret : ds 2    ; B [Jump To Pattern]
+	jp .doeffectB ; B [Jump To Pattern]
 	jp .doeffectC ; C [Set Volume]
-	ret : ds 2    ; D [Pattern Break]
+	jp .doeffectD ; D [Pattern Break]
 	jp .doeffectE ; E [Effect]
 	;;;;;;;;;;;;;;; F [Set Speed]
 	ld a,(ix+MODSTEPDATA.effectdata)
@@ -689,11 +739,8 @@ modhandlecommandT0
 .doeffect0
 	xor a
 	ld (modplayer.arpeggio),a
-	ld hl,(iy+MODCHANNEL.period)
-	jp modsetfrequency
+	ret
 .doeffect4
-	ld bc,(iy+MODCHANNEL.period)
-	ld (iy+MODCHANNEL.tempcommand),bc
 	ld b,(ix+MODSTEPDATA.effectdata)
 	ld c,(iy+MODCHANNEL.vibratocommand)
 	ld a,b
@@ -743,11 +790,41 @@ modhandlecommandT0
 	rrca
 	and 15
 	jp modsetpanning
+.doeffectB
+	ld a,(ix+MODSTEPDATA.effectdata)
+	ld (modplayer.nextpatterntableindex),a
+	xor a
+	jr .setnextposition
 .doeffectC
 	ld a,(ix+MODSTEPDATA.effectdata)
 	clamp_volume_in_a
 	ld (iy+MODCHANNEL.volume),a
 	jp modsetvolume
+.doeffectD
+	ld a,(ix+MODSTEPDATA.effectdata)
+	ld b,a
+	and 0xf0
+	xor b
+	ld c,a
+	xor b
+	rrca
+	rrca
+	rrca
+	rrca
+	add a,a
+	ld b,a
+	add a,a
+	add a,a
+	add a,b
+	add a,c
+	cp MODPATTERNSTEPCOUNT
+	jr c,$+3
+	xor a
+.setnextposition
+	ld (modplayer.nextpatternstepindex),a
+	ld a,MODJUMPPOSITION
+	ld (modplayer.jumptype),a
+	ret
 .doeffectE
 	ld a,(ix+MODSTEPDATA.extendedcommand)
 	ld b,a
@@ -762,7 +839,7 @@ modhandlecommandT0
 	ret : ds 2    ; 3 [Glissando Control]
 	jp .doexteff4 ; 4 [Set Vibrato Waveform]
 	jp .doexteff5 ; 5 [Set Finetune]
-	ret : ds 2    ; 6 [Pattern Loop]
+	jp .doexteff6 ; 6 [Pattern Loop]
 	jp .doexteff7 ; 7 [Set Tremolo WaveForm]
 	jp .doexteff8 ; 8 [16 position panning]
 	jp .doexteff9 ; 9 [Retrig Note]
@@ -774,26 +851,55 @@ modhandlecommandT0
 	ret           ; F
 .doexteff4
 	ld a,(iy+MODCHANNEL.wavecontrol)
-	ld b,(ix+MODSTEPDATA.effectdata)
-	and 0xfc
-	or b
+	and 0xf0
+	or (ix+MODSTEPDATA.effectdata)
 	ld (iy+MODCHANNEL.wavecontrol),a
-	ld (iy+MODCHANNEL.vibratotableposition),0
 	ret
 .doexteff5
 	ld a,(ix+MODSTEPDATA.effectdata)
-	or 16
-	ld (iy+MODCHANNEL.finetuneoverride),a
+.finetunexor=$+1
+	xor 0
+	ld b,a
+	ld a,(iy+MODCHANNEL.samplefinetune)
+	and 0xf0
+	or b
+	ld (iy+MODCHANNEL.samplefinetune),a
+	ret
+.doexteff6
+	ld a,(ix+MODSTEPDATA.effectdata)
+	or a
+	jr nz,.checkloopcount
+	ld a,(modplayer.patternstepindex)
+	ld (iy+MODCHANNEL.patternloopstart),a
+	ret
+.checkloopcount
+	ld b,(iy+MODCHANNEL.patternloopcount)
+	inc b
+	cp b
+	jr nc,.setloopcount
+	ld (iy+MODCHANNEL.patternloopcount),0
+	ret
+.setloopcount
+	ld (iy+MODCHANNEL.patternloopcount),b
+	ld a,(iy+MODCHANNEL.patternloopstart)
+	ld (modplayer.loopstep),a
+	ld a,(modplayer.jumptype)
+	or a
+	ret nz ;Bxx and Dxx are stronger
+	inc a ;MODJUMPLOOP
+	ld (modplayer.jumptype),a
 	ret
 .doexteff7
+	ld a,(ix+MODSTEPDATA.effectdata)
+	rrca
+	rrca
+	rrca
+	rrca
+	ld b,a
 	ld a,(iy+MODCHANNEL.wavecontrol)
-	ld b,(ix+MODSTEPDATA.effectdata)
-	sla b
-	sla b
-	and 0xf3
+	and 15
 	or b
 	ld (iy+MODCHANNEL.wavecontrol),a
-	ld (iy+MODCHANNEL.tremolotableposition),0
 	ret
 .doexteff8
 	ld a,(ix+MODSTEPDATA.effectdata)
@@ -801,7 +907,12 @@ modhandlecommandT0
 .doexteff9
 	ld a,(ix+MODSTEPDATA.effectdata)
 	ld (iy+MODCHANNEL.tempcommand),a
-	ret
+	or a
+	ret z
+	ld a,(ix+MODSTEPDATA.period)
+	or (ix+MODSTEPDATA.period+1)
+	ret nz ;modnewnote starts it
+	jp modretriggernote
 .doexteffA
 	ld a,(iy+MODCHANNEL.volume)
 	add a,(ix+MODSTEPDATA.effectdata)
@@ -817,18 +928,17 @@ modhandlecommandT0
 	jp modsetvolume
 .doexteffC
 	ld a,(ix+MODSTEPDATA.effectdata)
-	or a
-	jr z,.channeloff
 	ld (iy+MODCHANNEL.tempcommand),a
-	ret
-.channeloff
+	or a
+	ret nz
 	ld (iy+MODCHANNEL.volume),a
 	jp modsetvolume
 .doexteffD
 	ld a,(ix+MODSTEPDATA.effectdata)
-	or a
-	ret z
 	ld (iy+MODCHANNEL.tempcommand),a
+	or a
+	ret nz
+	ld (ix+MODSTEPDATA.extendedcommand),a ;ED0 is no delay
 	ret
 .doexteffE
 	ld a,(ix+MODSTEPDATA.effectdata)
@@ -856,9 +966,9 @@ modhandlecommandTN
 	ret : ds 2      ; 8 [Pan]
 	ret : ds 2      ; 9 [Sample Offset]
 	jp modvolumeslide ; A [Volume Slide]
-	jp .doeffectB   ; B [Jump To Pattern]
+	ret : ds 2      ; B [Jump To Pattern]
 	ret : ds 2      ; C [Set Volume]
-	jp .doeffectD   ; D [Pattern Break]
+	ret : ds 2      ; D [Pattern Break]
 	jp .doeffectE   ; E [Effect]
 	ret             ; F [Set Speed]
 .doeffect0
@@ -878,7 +988,15 @@ modhandlecommandTN
 	rrca
 .datalo	and 15
 	push af
-	ld hl,(iy+MODCHANNEL.notenumberperiod)
+;find the note of the current pitch without its finetune, the period may come from a slide
+	ld a,(iy+MODCHANNEL.samplefinetune)
+	neg
+	and 15
+	cp 8 ;-8 has no opposite, 7 is close enough
+	jr nz,$+3
+	dec a
+	ld hl,(iy+MODCHANNEL.period)
+	call modfinetuneperiod
 	call modfindnotenumber
 	pop bc
 	add a,b
@@ -902,36 +1020,6 @@ modhandlecommandTN
 .doeffect6
 	call modvibrato
 	jp modvolumeslide
-.doeffectB
-	ld a,(modplayer.speedstep)
-	dec a
-	ret nz
-	ld a,(ix+MODSTEPDATA.effectdata)
-	ld (modplayer.patterntableindex),a
-	xor a
-	jp modsetnextstep
-.doeffectD
-	ld a,(modplayer.speedstep)
-	dec a
-	ret nz
-	call modgetnextpatternindex
-	ld a,(ix+MODSTEPDATA.effectdata)
-	ld b,a
-	and 0xf0
-	xor b
-	ld c,a
-	xor b
-	rrca
-	rrca
-	rrca
-	rrca
-	add a,a
-	ld b,a
-	add a,a
-	add a,a
-	add a,b
-	add a,c
-	jp modsetnextstep
 .doeffectE
 	ld a,(ix+MODSTEPDATA.extendedcommand)
 	ld b,a
@@ -946,37 +1034,26 @@ modhandlecommandTN
 	ret : ds 2    ; 3 [Glissando Control]
 	ret : ds 2    ; 4 [Set Vibrato Waveform]
 	ret : ds 2    ; 5 [Set Finetune]
-	jp .doexteff6 ; 6 [Pattern Loop]
+	ret : ds 2    ; 6 [Pattern Loop]
 	ret : ds 2    ; 7 [Set Tremolo WaveForm]
 	ret : ds 2    ; 8 [16 position panning]
-	jp modnewnote ; 9 [Retrig Note]
+	jp .doexteff9 ; 9 [Retrig Note]
 	ret : ds 2    ; A [Fine Volume Slide Up]
 	ret : ds 2    ; B [Fine Volume Slide Down]
 	jp .doexteffC ; C [Cut Note]
 	jp .doexteffD ; D [Delay Note]
 	ret : ds 2    ; E [Pattern Delay]
 	ret           ; F
-.doexteff6
-	ld a,(modplayer.speedstep)
+.doexteff9
+	ld a,(iy+MODCHANNEL.tempcommand)
+	or a
+	ret z
 	dec a
+	ld (iy+MODCHANNEL.tempcommand),a
 	ret nz
 	ld a,(ix+MODSTEPDATA.effectdata)
-	or a
-	jr nz,.checkloopcount
-	ld a,(modplayer.patternstepindex)
-	ld (iy+MODCHANNEL.patternloopstart),a
-	ret
-.checkloopcount
-	ld b,(iy+MODCHANNEL.patternloopcount)
-	inc b
-	cp b
-	jr c,.restartloop
-	ld (iy+MODCHANNEL.patternloopcount),b
-	ld a,(iy+MODCHANNEL.patternloopstart)
-	jp modsetnextstep
-.restartloop
-	ld (iy+MODCHANNEL.patternloopcount),0
-	ret
+	ld (iy+MODCHANNEL.tempcommand),a
+	jp modretriggernote
 .doexteffC
 	ld a,(iy+MODCHANNEL.tempcommand)
 	or a
@@ -993,7 +1070,9 @@ modhandlecommandTN
 	dec a
 	ld (iy+MODCHANNEL.tempcommand),a
 	ret nz
-	jp modnewnote
+	call modnewnote
+	ld hl,(iy+MODCHANNEL.period)
+	jp modsetfrequency
 
 modsetsample
 ;ix = step data
@@ -1001,6 +1080,8 @@ modsetsample
 	ld a,(ix+MODSTEPDATA.samplenumber)
 	or a
 	ret z
+	cp MODSAMPLECOUNT+1
+	ret nc
 	ld (iy+MODCHANNEL.samplenumber),a
 	dec a
 	add a,a
@@ -1021,12 +1102,12 @@ modsetsample
 	add hl,de
 	ld a,(hl)
 	ld (iy+MODCHANNEL.samplefinetune),a
-	ld (iy+MODCHANNEL.vibratotableposition),0
 	ret
 
 modnewnote
 ;ix = step data
 ;iy = channel data
+;the caller has to call modsetfrequency
 	ld a,(iy+MODCHANNEL.samplenumber)
 	or a
 	ret z
@@ -1035,22 +1116,20 @@ modnewnote
 	jr z,.effect3
 	cp 0x05
 	jr z,.effect5
-	ld a,(ix+MODSTEPDATA.period)
-	or (ix+MODSTEPDATA.period+1)
-	ret z
-	ld (iy+MODCHANNEL.voice.trigger),MODTRIGGERNOTE
-	set VISUALIZEREVENTBIT,(iy+MODCHANNEL.voice.visualizerlevel)
-	set VISUALIZERNOTEBIT,(iy+MODCHANNEL.voice.visualizerlevel)
 	ld hl,(ix+MODSTEPDATA.period)
-	ld (iy+MODCHANNEL.notenumberperiod),hl
+	ld a,h
+	or l
+	ret z
 	call modtuneperiod
 	ld (iy+MODCHANNEL.period),hl
-	call modsetfrequency
-	ld a,(iy+MODCHANNEL.samplenumber)
-	cp (iy+MODCHANNEL.oldsamplenumber)
-	ret z
-	ld (iy+MODCHANNEL.oldsamplenumber),a
-	jp modsetsamplenumber
+	ld a,(iy+MODCHANNEL.wavecontrol)
+	bit 2,a
+	jr nz,$+6
+	ld (iy+MODCHANNEL.vibratotableposition),0
+	bit 6,a
+	jr nz,$+6
+	ld (iy+MODCHANNEL.tremolotableposition),0
+	jp modtriggernote
 .effect3
 	ld a,(ix+MODSTEPDATA.effectdata)
 	or a
@@ -1061,19 +1140,43 @@ modnewnote
 	ld a,h
 	or l
 	ret z
-	ld (iy+MODCHANNEL.notenumberperiod),hl
 	call modtuneperiod
-	ld (iy+MODCHANNEL.tempcommand),hl
+	ld (iy+MODCHANNEL.toneportatarget),hl
 	ret
+
+modretriggernote
+;iy = channel data
+	ld a,(iy+MODCHANNEL.oldsamplenumber)
+	or a
+	ret z ;no note yet
+modtriggernote
+;iy = channel data
+;starts samplenumber, the caller has to call modsetfrequency if that isn't the sample that plays
+	bit MODSAMPLEEMPTYBIT,(iy+MODCHANNEL.samplefinetune)
+	jr z,.hasdata
+	ld (iy+MODCHANNEL.voice.trigger),MODTRIGGERKEYOFF
+	ret
+.hasdata
+	ld (iy+MODCHANNEL.voice.trigger),MODTRIGGERNOTE
+	set VISUALIZEREVENTBIT,(iy+MODCHANNEL.voice.visualizerlevel)
+	set VISUALIZERNOTEBIT,(iy+MODCHANNEL.voice.visualizerlevel)
+	ld a,(iy+MODCHANNEL.samplenumber)
+	cp (iy+MODCHANNEL.oldsamplenumber)
+	ret z
+	ld (iy+MODCHANNEL.oldsamplenumber),a
+	ld b,(iy+MODCHANNEL.samplefinetune)
+	ld (iy+MODCHANNEL.playingfinetune),b
+	jp modsetsamplenumber
 
 modtuneperiod
 ;iy = channel data
 ;hl = period
 ;out: hl = period
-	ld a,(iy+MODCHANNEL.finetuneoverride)
-	or a
-	jr nz,$+5
 	ld a,(iy+MODCHANNEL.samplefinetune)
+modfinetuneperiod
+;a = finetune in the low half
+;hl = period
+;out: hl = period
 	and 15
 	ret z
 	ex de,hl
@@ -1093,69 +1196,113 @@ modportaup
 ;ix = step data
 ;iy = channel data
 	ld hl,(iy+MODCHANNEL.period)
+	ld bc,MODMINPERIOD
+	ld a,(modinfo.channelcount)
+	cp 4
+	jr nz,.haslimit
+	ld de,MODMINPROTRACKERPERIOD
+	call .isbelow
+	jr c,.haslimit ;the note is outside ProTracker's range already
+	ld bc,de
+.haslimit
 	ld e,(ix+MODSTEPDATA.effectdata)
 	ld d,0
 	sub hl,de
 	jr c,.clamp
-	jr nz,$+5
-.clamp	ld hl,1
+	ld de,bc
+	call .isbelow
+	jr nc,$+4
+.clamp	ld hl,bc
 	ld (iy+MODCHANNEL.period),hl
 	jp modsetfrequency
+.isbelow
+;out: cf=1 if hl < de
+	sub hl,de
+	add hl,de
+	ret
 
 modportadown
 ;ix = step data
 ;iy = channel data
 	ld hl,(iy+MODCHANNEL.period)
+	ld bc,MODMAXPERIOD
+	ld a,(modinfo.channelcount)
+	cp 4
+	jr nz,.haslimit
+	ld de,MODMAXPROTRACKERPERIOD+1
+	sub hl,de
+	add hl,de
+	jr nc,.haslimit ;the note is outside ProTracker's range already
+	ld bc,MODMAXPROTRACKERPERIOD
+.haslimit
 	ld e,(ix+MODSTEPDATA.effectdata)
 	ld d,0
 	add hl,de
-	ex de,hl
-	ld hl,-7000
-	add hl,de
-	ex de,hl
-	jr nc,$+5
-	ld hl,6999
+	sbc hl,bc ;cf=0
+	add hl,bc
+	jr c,$+4
+	ld hl,bc
 	ld (iy+MODCHANNEL.period),hl
 	jp modsetfrequency
 
 modtoneporta
 ;iy = channel data
+	ld bc,(iy+MODCHANNEL.toneportatarget)
+	ld a,b
+	or c
+	ret z
 	ld hl,(iy+MODCHANNEL.period)
-	ld bc,(iy+MODCHANNEL.tempcommand)
-	ld de,hl
-	sub hl,bc
-	ex de,hl
-	jp z,modsetfrequency ;period == tempcommand
 	ld e,(iy+MODCHANNEL.pitchbendspeed)
 	ld d,0
-	jr c,.pospitchbend ;period < tempcommand
-	sub hl,de
-	jr nc,$+5
-	ld hl,0
-	ld de,hl
 	sub hl,bc
-	ex de,hl
-	jr nc,.finalize ;period >= tempcommand
-	ld hl,bc
+	add hl,bc
+	jr c,.periodup ;period < target
+	sbc hl,de ;cf=0
+	jr c,.reached
+	sbc hl,bc ;cf=0
+	add hl,bc
+	jr c,.reached
+	jr z,.reached ;add keeps zf
 	jr .finalize
-.pospitchbend
+.periodup
 	add hl,de
-	ld de,hl
-	sub hl,bc
-	ex de,hl
-	jr c,$+4 ;period < tempcommand
+	sbc hl,bc ;cf=0
+	add hl,bc
+	jr c,.finalize
+.reached
 	ld hl,bc
+	ld (iy+MODCHANNEL.toneportatarget),0
+	ld (iy+MODCHANNEL.toneportatarget+1),0
 .finalize
 	ld (iy+MODCHANNEL.period),hl
 	jp modsetfrequency
 
-modvibrato
-;iy = channel data
-	ld a,(iy+MODCHANNEL.vibratotableposition)
-	rrca
+modgetwaveform
+;a = table position, bit 7 = second half of the wave
+;b = 0 sine, 1 ramp, 2 and 3 square, other bits are ignored
+;out: e = distance from the middle, 0..255
+	ld e,0xff
+	bit 1,b
+	ret nz
+	bit 0,b
+	jr z,.sine
+	add a,a
+	ld e,a
+	sbc a,a
+	xor e ;up from 0, in the second half back from 255
+	ld e,a
+	ret
+.sine	rrca
 	rrca
 	and 0x1f
 	get_array_value e,modvibratotable
+	ret
+
+modvibrato
+;iy = channel data
+	ld a,(iy+MODCHANNEL.vibratotableposition)
+	ld b,(iy+MODCHANNEL.wavecontrol)
+	call modgetwaveform
 	ld hl,0
 	ld a,(iy+MODCHANNEL.vibratocommand)
 	and 15
@@ -1172,7 +1319,6 @@ modvibrato
 .periodup
 	add hl,de
 .finalize
-	ld (iy+MODCHANNEL.tempcommand),hl
 	call modsetfrequency
 	ld a,(iy+MODCHANNEL.vibratocommand)
 	rrca
@@ -1184,11 +1330,14 @@ modvibrato
 
 modtremolo
 ;iy = channel data
+	ld a,(iy+MODCHANNEL.wavecontrol)
+	rrca
+	rrca
+	rrca
+	rrca
+	ld b,a
 	ld a,(iy+MODCHANNEL.tremolotableposition)
-	rrca
-	rrca
-	and 0x1f
-	get_array_value e,modvibratotable
+	call modgetwaveform
 	ld hl,0
 	ld a,(iy+MODCHANNEL.tremolocommand)
 	and 15
@@ -1253,7 +1402,7 @@ modsetsamplenumber
 modsetfrequency
 ;iy = channel data
 ;hl = period
-	bit 4,(iy+MODCHANNEL.samplefinetune)
+	bit MODSAMPLEHALVEDBIT,(iy+MODCHANNEL.playingfinetune)
 	jr z,$+3
 	add hl,hl
 	ld a,(modperiodlookuppage)
