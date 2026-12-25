@@ -393,16 +393,6 @@ closefileandsetgserror
 	include "ngsdec/rtmidi.asm"
 	include "ngsdec/wav.asm"
 
-SS_VER_VS1001 = 0x00
-SS_VER_VS1011 = 0x10
-SS_VER_VS1002 = 0x20
-SS_VER_VS1003 = 0x30
-SS_VER_VS1053 = 0x40
-SS_VER_VS8053 = 0x40
-SS_VER_VS1033 = 0x50
-SS_VER_VS1063 = 0x60
-SS_VER_VS1103 = 0x70
-
 vsversion
 	db 255
 idtostr
@@ -413,8 +403,11 @@ idtostr
 	db "1053"
 	db "1033"
 	db "1063"
+	db "1103"
+	assert $-idtostr == SS_VER_VS1103/4+4
+;the hardware window shows the init message, GS_RESULT_LENGTH in main/startuploader.asm is the limit
 ngsinitokstr
-	db "NeoGS with VS"
+	db "NeoGS VS"
 chipidstr
 	db "????\r\n",0
 gsinitokstr

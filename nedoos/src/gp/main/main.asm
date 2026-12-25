@@ -1969,12 +1969,14 @@ runplayersetup db 0
 playerinfotable
 	dw (plrpart1size+modstart)%65536 : db (plrpart1size+modstart)/65536 : dw modplrsize : dw gpsettings.usemoonmod
 	dw mwmstart%65536 : db mwmstart/65536 : dw mwmplrsize : dw gpsettings.usemwm
+mp3playerinfo
 	dw mp3start%65536 : db mp3start/65536 : dw mp3plrsize : dw gpsettings.usemp3
 	dw moonmidstart%65536 : db moonmidstart/65536 : dw moonmidsize : dw gpsettings.usemoonmid
 	dw (plrpart1size+pt3start)%65536 : db (plrpart1size+pt3start)/65536 : dw pt3plrsize : dw gpsettings.usept3
 	dw (plrpart1size+vgmstart)%65536 : db (plrpart1size+vgmstart)/65536 : dw vgmplrsize : dw gpsettings.usevgm
 	dw (plrpart1size+plrpart2size+moonxmstart)%65536 : db (plrpart1size+plrpart2size+moonxmstart)/65536 : dw moonxmsize : dw gpsettings.usemoonxm
 	assert $-playerinfotable == NUM_PLAYERS*PLAYERINFO
+MP3_PLAYER_ID = (mp3playerinfo-playerinfotable)/PLAYERINFO
 	assert NUM_PLAYERS < FILE_ATTRIB_INVALID_PLAYER_ID ;id 15 means unknown player
 
 extensionmap

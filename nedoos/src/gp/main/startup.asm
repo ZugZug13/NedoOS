@@ -798,14 +798,44 @@ detectcpuspeed
 	exx
 	call uintdiv32
 	ld (gpsettings.cpuspeed),hl
+	ld ix,computerrow
 	ld a,l
 	cp MIN_CPU_SPEED_FPGA
-	ld hl,cpufpgastr
-	jp nc,print_hl
+	ld hl,computerfpgastr
+	jr nc,printdevicefound
 	cp MIN_CPU_SPEED_ZXEVO
-	ld hl,cpuevostr
-	jp nc,print_hl
-	ld hl,cpuatmstr
+	ld hl,computerevostr
+	jr nc,printdevicefound
+	ld hl,computeratmstr
+printdevicefound
+;ix = DEVICEROW
+;hl = text of the device window or in main memory
+	call setdevicefound
+printdeviceresult
+;hl = text of the device window or in main memory
+	ld de,DEVICE_WINDOW_IMAGE_OFFSET
+	bit 7,h
+	jr z,$+3
+	add hl,de
+	call print_hl
+	ld hl,lineendstr
+	jp print_hl
+
+printdevicenotfound
+	ld hl,devicenotfoundstr
+	jr printdeviceresult
+
+printdetecting
+;ix = DEVICEROW
+	ld de,DEVICE_WINDOW_IMAGE_OFFSET
+	add ix,de
+	ld hl,(ix+DEVICEROW.name.straddr)
+	push hl
+	ld hl,detectingstr
+	call print_hl
+	pop hl
+	call print_hl
+	ld hl,initializing2str
 	jp print_hl
 
 measurewaitloop
@@ -949,11 +979,10 @@ isbomgemoon
 	ret
 
 detectmoonsound
-	ld hl,detectingmoonsoundstr
-	call print_hl
+	ld ix,moonsoundrow
+	call printdetecting
 	call ismoonsoundpresent
-	ld hl,notfoundstr
-	jp nz,print_hl
+	jp nz,printdevicenotfound
 	call opl4init
 	call isbomgemoon
 	jr z,.detectwaveports
@@ -961,8 +990,10 @@ detectmoonsound
 	ld (devicelist.moonsoundstraddr),hl
 	ld a,1
 	ld (gpsettings.moonsoundstatus),a
-	ld hl,bomgemoonstr
-	jp print_hl
+	ld hl,devicebomgemoon
+.found
+	ld ix,moonsoundrow
+	jp printdevicefound
 .detectwaveports
 	ld bc,9
 	ld d,0
@@ -980,10 +1011,13 @@ detectmoonsound
 	inc ix
 	djnz .cmploop
 	ld (hl),2
-	ld hl,foundstr
-	jp print_hl
+	ld hl,devicefoundstr
+	jr .found
 .waveportsfailed
 	ld (hl),1
+	ld ix,moonsoundrow
+	ld hl,deviceopl3str
+	call setdevicefound
 	ld hl,firmwareerrorstr
 	call print_hl
 	ld hl,pressanykeystr
@@ -1002,8 +1036,8 @@ isslowtfm
 	ret
 
 detecttfm
-	ld hl,detectingtfmstr
-	call print_hl
+	ld ix,tfmrow
+	call printdetecting
 	call isslowtfm
 	jr z,.fasttfm
 	call turnturbooff
@@ -1014,20 +1048,19 @@ detecttfm
 	push af
 	call turnturboon
 	pop af
-	ld hl,notfoundstr
-	jp nz,print_hl
+	jp nz,printdevicenotfound
 	ld a,2
-	ld (gpsettings.tfmstatus),a
-	ld hl,foundslowstr
-	jp print_hl
+	ld hl,deviceslowstr
+	jr .found
 .fasttfm
 	call istfmpresent
-	ld hl,notfoundstr
-	jp nz,print_hl
+	jp nz,printdevicenotfound
 	ld a,1
+	ld hl,devicefoundstr
+.found
 	ld (gpsettings.tfmstatus),a
-	ld hl,foundstr
-	jp print_hl
+	ld ix,tfmrow
+	jp printdevicefound
 
 trywritingopm
 	dec a
@@ -1045,14 +1078,13 @@ trywritingopm
 	ret
 
 detectopm
-	ld hl,detectingopmstr
-	call print_hl
+	ld ix,opmrow
+	call printdetecting
 ;check for non-zero as an early exit condition
 	ld bc,OPM0_DAT
 	in a,(c)
 	or a
-	ld hl,notfoundstr
-	jp nz,print_hl
+	jp nz,printdevicenotfound
 ;start timer
 	ld de,0xff12
 	call trywritingopm
@@ -1065,19 +1097,19 @@ detectopm
 	ld bc,OPM0_DAT
 	in a,(c)
 	cp 2
-	ld hl,notfoundstr
-	jp nz,print_hl
+	jp nz,printdevicenotfound
 	ld bc,OPM1_DAT
 	in a,(c)
 	cp 2
-	ld hl,founddualchipstr
+	ld hl,devicedualstr
 	jr z,.hasdualopm
 	call opmdisablechip1
-	ld hl,foundstr
+	ld hl,devicefoundstr
 	ld a,1
 .hasdualopm
 	ld (gpsettings.opmstatus),a
-	call print_hl
+	ld ix,opmrow
+	call printdevicefound
 	jp opmstoptimers
 
 trywritingopna1
@@ -1092,14 +1124,13 @@ trywritingopna1
 	ret
 
 detectopna
-	ld hl,detectingopnastr
-	call print_hl
+	ld ix,opnarow
+	call printdetecting
 ;check for non-zero as an early exit condition
 	ld bc,OPNA1_REG
 	in a,(c)
 	or a
-	ld hl,notfoundstr
-	jp nz,print_hl
+	jp nz,printdevicenotfound
 	ld de,0xff26
 	call trywritingopna1
 	ld de,0x2a27
@@ -1111,16 +1142,16 @@ detectopna
 	ld bc,OPNA1_REG
 	in a,(c)
 	cp 2
-	ld hl,notfoundstr
-	jp nz,print_hl 
+	jp nz,printdevicenotfound
 	ld a,1
 	ld (gpsettings.opnastatus),a
 	ld de,0x3027
 	call trywritingopna1
 	ld de,0x0027
 	call trywritingopna1
-	ld hl,foundstr
-	jp print_hl
+	ld ix,opnarow
+	ld hl,devicefoundstr
+	jp printdevicefound
 
 trywritingmoonsoundfm1
 	djnz $
@@ -1250,32 +1281,12 @@ isplayer
 	cp '.'
 	ret
 
-detectingmoonsoundstr
-	db "Detecting MoonSound...",0
-detectingtfmstr
-	db "Detecting TurboSound FM...",0
-detectingopmstr
-	db "Detecting YM2151...",0
-detectingopnastr
-	db "Detecting YM2608...",0
-notfoundstr
-	db "no device!\r\n",0
-foundstr
-	db "found!\r\n",0
-bomgemoonstr
-	db "OPL3\r\n",0
-founddualchipstr
-	db "dual!\r\n",0
-foundslowstr
-	db "slow!\r\n",0
+detectingstr
+	db "Detecting ",0
+lineendstr
+	db "\r\n",0
 detectingcpustr
 	db "Running on...",0
-cpufpgastr
-	db "FPGA\r\n",0
-cpuevostr
-	db "ZX Evolution\r\n",0
-cpuatmstr
-	db "ATM\r\n",0
 rom001200
 	db "Copyright"
 firmwareerrorstr

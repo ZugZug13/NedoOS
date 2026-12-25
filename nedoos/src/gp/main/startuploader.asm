@@ -102,72 +102,6 @@ showfirstscreen
 	ld de,devicewindowui
 	ld bc,devicewindowsize
 	ldir
-	ld a,(gpsettings.cpuspeed)
-	ld hl,computerfpgastr
-	cp MIN_CPU_SPEED_FPGA
-	jr nc,.hascomputer
-	ld hl,computerevostr
-	cp MIN_CPU_SPEED_ZXEVO
-	jr nc,.hascomputer
-	ld hl,computeratmstr
-.hascomputer
-	ld ix,devicerows
-	call setdevicerow
-	ld hl,devicestatuslist
-	ld b,DEVICE_STATUS_COUNT
-.statusloop
-	ld de,DEVICEROW
-	add ix,de
-	ld e,(hl)
-	inc hl
-	ld d,(hl)
-	inc hl
-	push hl
-	ld a,(de)
-	sub 1
-	jr c,.notfound
-	add a,a
-	ld e,a
-	ld d,0
-	add hl,de
-	ld a,(hl)
-	inc hl
-	ld h,(hl)
-	ld l,a
-	call setdevicerow
-.notfound
-	pop hl
-	ld de,4
-	add hl,de
-	djnz .statusloop
-;General Sound is detected by its player, the status is 0 if the player is switched off
-	ld de,DEVICEROW
-	add ix,de
-	ld hl,deviceoffstr
-	ld a,(gpsettings.gsstatus)
-	cp 1
-	jr z,.show
-	jr nc,.hasgs
-	ld (ix+DEVICEROW.result.straddr),hl
-	jr .show
-.hasgs
-	ld hl,devicefoundstr
-	ld a,(gpsettings.vsversion) ;255 if the card has no codec
-	rrca
-	rrca
-	cp vschipnames_end-vschipnames
-	jr nc,.setgs
-	ld e,a
-	ld d,0
-	ld hl,vschipnames
-	add hl,de
-	ld de,deviceneogsstr.chip
-	ld bc,4
-	ldir
-	ld hl,deviceneogsstr
-.setgs
-	call setdevicerow
-.show
 	ld hl,devicewindowui
 	ld (drawdialog.uiaddr),hl
 	call drawdialog
@@ -201,31 +135,14 @@ showfirstscreen
 	xor a
 	jr .nextframe
 
-setdevicerow
-;ix = row
-;hl = text
+setdevicefound
+;ix = DEVICEROW
+;hl = text of the device window or in main memory
+	ld de,DEVICE_WINDOW_IMAGE_OFFSET
+	add ix,de
 	ld (ix+DEVICEROW.color.color),COLOR_DEVICE_FOUND
 	ld (ix+DEVICEROW.result.straddr),hl
 	ret
-
-devicestatuslist
-;address of the status, texts for the status 1 and 2. The order is the same as in devicerows
-	dw gpsettings.moonsoundstatus,deviceopl3str,devicefoundstr
-	dw gpsettings.tfmstatus,devicefoundstr,deviceslowstr
-	dw gpsettings.opmstatus,devicefoundstr,devicedualstr
-	dw gpsettings.opnastatus,devicefoundstr,devicefoundstr
-DEVICE_STATUS_COUNT=($-devicestatuslist)/6
-
-vschipnames ;by the version from the codec's status register
-	db "1001"
-	db "1011"
-	db "1002"
-	db "1003"
-	db "1053"
-	db "1033"
-	db "1063"
-	db "1103"
-vschipnames_end
 
 playerinit_print
 ;a = player page
@@ -241,8 +158,40 @@ playerinit_print
 	ld a,0
 	call playerinit_noprint
 	push af
+	push hl
+	ld a,(loadplayerfromfile.playerid)
+	cp MP3_PLAYER_ID
+	call z,storegsresult
+	pop hl
 	call print_hl
 	pop af
+	ret
+
+storegsresult
+;hl = init message
+;shows it without the line end in the device window
+	ld a,(gpsettings.gsstatus)
+	dec a
+	jr nz,.hascard
+	ld hl,devicenotfoundstr
+	ld (gsrow+DEVICEROW.result.straddr+DEVICE_WINDOW_IMAGE_OFFSET),hl
+	ret
+.hascard
+	push hl
+	ld ix,gsrow
+	ld hl,gsresultstr
+	call setdevicefound
+	pop hl
+	ld de,gsresultstr+DEVICE_WINDOW_IMAGE_OFFSET
+	ld b,GS_RESULT_LENGTH
+.loop
+	ld a,(hl)
+	cp ' '
+	ret c
+	ld (de),a
+	inc hl
+	inc de
+	djnz .loop
 	ret
 
 addplayerextensions
@@ -290,42 +239,46 @@ DEVICE_WINDOW_X = 42 ;upper right corner of the playlist, 1 free cell on the rig
 DEVICE_WINDOW_Y = 1
 DEVICE_WINDOW_WIDTH = 34
 DEVICE_WINDOW_HEIGHT = 6
-DEVICE_WINDOW_FRAMES = VSYNC_FREQ*4
+DEVICE_WINDOW_FRAMES = VSYNC_FREQ*5
 	assert DEVICE_WINDOW_FRAMES < 256 ;the counter is a byte
+GS_RESULT_LENGTH = 15 ;free cells in the window
 COLOR_DEVICE_WINDOW = 0x47
 COLOR_DEVICE_FOUND = 0x44
 COLOR_DEVICE_NOT_FOUND = 0x07
 
-	macro DEVICEROWTEMPLATE row,namestr
+	macro DEVICEROWTEMPLATE row,namestr,resultstr
 	CUSTOMUISETCOLOR ,COLOR_DEVICE_NOT_FOUND
 	CUSTOMUIPRINTTEXT ,DEVICE_WINDOW_X+2,DEVICE_WINDOW_Y+1+row,namestr
-	CUSTOMUIPRINTTEXT ,DEVICE_WINDOW_X+19,DEVICE_WINDOW_Y+1+row,devicenotfoundstr
+	CUSTOMUIPRINTTEXT ,DEVICE_WINDOW_X+19,DEVICE_WINDOW_Y+1+row,resultstr
 	endm
 
 ;showfirstscreen copies the rest to the shared page at 0x8000, the players and the first folder don't need it anymore
+;before that it is at DEVICE_WINDOW_IMAGE_OFFSET from its labels, the functions that change or print it add the offset
 devicewindowimage
 	ent
 	disp STARTUP_CODE_ADDR
 devicewindowui
+DEVICE_WINDOW_IMAGE_OFFSET = devicewindowimage-devicewindowui
 	CUSTOMUISETCOLOR ,COLOR_DEVICE_WINDOW
 	CUSTOMUIDRAWWINDOW ,DEVICE_WINDOW_X,DEVICE_WINDOW_Y,DEVICE_WINDOW_WIDTH,DEVICE_WINDOW_HEIGHT
 	CUSTOMUIPRINTTEXT ,DEVICE_WINDOW_X+2,DEVICE_WINDOW_Y,devicewindowtitlestr
 devicerows
-	DEVICEROWTEMPLATE 0,computernamestr
-	DEVICEROWTEMPLATE 1,moonsoundnamestr
-	DEVICEROWTEMPLATE 2,tfmnamestr
-	DEVICEROWTEMPLATE 3,opmnamestr
-	DEVICEROWTEMPLATE 4,opnanamestr
-	DEVICEROWTEMPLATE 5,gsnamestr
+computerrow
+	DEVICEROWTEMPLATE 0,computernamestr,devicenotfoundstr
+moonsoundrow
+	DEVICEROWTEMPLATE 1,devicemoonsound,devicenotfoundstr
+tfmrow
+	DEVICEROWTEMPLATE 2,devicetfm,devicenotfoundstr
+opmrow
+	DEVICEROWTEMPLATE 3,deviceopm,devicenotfoundstr
+opnarow
+	DEVICEROWTEMPLATE 4,deviceopna,devicenotfoundstr
+gsrow
+	DEVICEROWTEMPLATE 5,devicegs,deviceoffstr ;stays if the player is switched off
 	assert $-devicerows == DEVICEROW*DEVICE_WINDOW_HEIGHT
 	CUSTOMUIDRAWEND
 devicewindowtitlestr db "Hardware",0
 computernamestr db "Computer",0
-moonsoundnamestr db "MoonSound",0
-tfmnamestr db "TurboSound FM",0
-opmnamestr db "YM2151",0
-opnanamestr db "YM2608",0
-gsnamestr db "General Sound",0
 computerfpgastr db "FPGA",0
 computerevostr db "ZX Evolution",0
 computeratmstr db "ATM",0
@@ -335,6 +288,5 @@ deviceopl3str db "OPL3 only",0
 deviceslowstr db "found, slow",0
 devicedualstr db "two chips",0
 deviceoffstr db "off",0
-deviceneogsstr db "NeoGS VS"
-.chip db "????",0
+gsresultstr ds GS_RESULT_LENGTH+1
 devicewindowsize=$-devicewindowui
