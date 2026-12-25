@@ -84,27 +84,29 @@ result CUSTOMUIPRINTTEXT
 	ends
 
 showfirstscreen
-;the last step of the startup: draws the UI and shows the found devices in a window on top of it for a few seconds
+;the last step of the startup: draws the UI and shows the found devices in a window on top of it
+;the window stays for a few seconds, or until the next redraw if a song is started
 ;doesn't return, continues in the main loop
-	ld hl,COMMANDLINE
-	call skipword_hl
-	call skipspaces_hl
+	call opencommandlinefile
+	jr nc,.nosong
+	ld a,(browserpanel.currentfileindex)
+	call getfiledataoffset
+	ld de,browserpanel.fileslist+FILE_ATTRIB_OFFSET
+	add hl,de
 	ld a,(hl)
 	or a
-	jr z,.nofile
+	scf
+	jp p,.nosong ;a folder
+	call drawdevicewindow
 	ld hl,playloop
 	push hl
-	jp processcommandline ;returns to playloop, a song that is started overwrites this code
-.nofile
-	call processcommandline
-;strings must be below 0xc000 for printing
-	ld hl,devicewindowimage
-	ld de,devicewindowui
-	ld bc,devicewindowsize
-	ldir
+	scf
+	jp startcommandlinefile ;returns to playloop, the player overwrites this code
+.nosong
+	call startcommandlinefile
 	ld hl,devicewindowui
 	ld (drawdialog.uiaddr),hl
-	call drawdialog
+	call drawdevicewindow
 	ld b,DEVICE_WINDOW_FRAMES
 .waitloop
 	push bc
@@ -134,6 +136,15 @@ showfirstscreen
 	pop bc
 	xor a
 	jr .nextframe
+
+drawdevicewindow
+;strings must be below 0xc000 for printing
+	ld hl,devicewindowimage
+	ld de,devicewindowui
+	ld bc,devicewindowsize
+	ldir
+	ld ix,devicewindowui
+	jp drawcustomui
 
 setdevicefound
 ;ix = DEVICEROW
@@ -239,12 +250,12 @@ DEVICE_WINDOW_X = 42 ;upper right corner of the playlist, 1 free cell on the rig
 DEVICE_WINDOW_Y = 1
 DEVICE_WINDOW_WIDTH = 34
 DEVICE_WINDOW_HEIGHT = 6
-DEVICE_WINDOW_FRAMES = VSYNC_FREQ*5
+DEVICE_WINDOW_FRAMES = VSYNC_FREQ*4
 	assert DEVICE_WINDOW_FRAMES < 256 ;the counter is a byte
 GS_RESULT_LENGTH = 15 ;free cells in the window
-COLOR_DEVICE_WINDOW = 0x47
-COLOR_DEVICE_FOUND = 0x44
-COLOR_DEVICE_NOT_FOUND = 0x07
+COLOR_DEVICE_WINDOW = COLOR_PANEL
+COLOR_DEVICE_FOUND = 0x4c
+COLOR_DEVICE_NOT_FOUND = COLOR_PANEL_FILE
 
 	macro DEVICEROWTEMPLATE row,namestr,resultstr
 	CUSTOMUISETCOLOR ,COLOR_DEVICE_NOT_FOUND

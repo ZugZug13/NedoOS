@@ -189,6 +189,20 @@ printerrorandexit
 	QUIT
 
 processcommandline
+	call opencommandlinefile
+startcommandlinefile
+;cf=1 if the selected file has to be started
+	call c,startplaying
+	ld hl,COMMANDLINE
+	ld (hl),'g'
+	inc hl
+	ld (hl),'p'
+	inc hl
+	ld (hl),0
+	ret
+
+opencommandlinefile
+;out: cf=1 if the file was found and selected
 	ld hl,COMMANDLINE
 	call skipword_hl
 	call skipspaces_hl
@@ -206,13 +220,6 @@ processcommandline
 	call selectbrowserfile
 	call drawui
 	pop af
-	call c,startplaying
-	ld hl,COMMANDLINE
-	ld (hl),'g'
-	inc hl
-	ld (hl),'p'
-	inc hl
-	ld (hl),0
 	ret
 
 mainmsgtable
