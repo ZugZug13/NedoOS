@@ -11,6 +11,7 @@ Supported formats:
  - sc5  same as rcp
  - ogg  NeoGS rev.CM with VLSI VS1053/VS1063 decoder chip
  - aac  NeoGS rev.CM with VLSI VS1033/VS1053/VS1063 decoder chip
+ - wav  GeneralSound, NeoGS (8/16-bit PCM up to 48 kHz, see below)
  - vgm  AY, MoonSound (YM3526, YM3812, YMF262, YMF278B, Y8950 without ADPCM),
 	TurboSound FM (2x YM2203, YM2612 without DAC, YM2608 without ADPCM),
 	2x YM2151, YM2608 (also YM2203, YM2612 without DAC, ADPCM of Y8950)
@@ -83,16 +84,16 @@ the PCB enables the use of a range of VLSI chips. I strongly recommend VS1053b
 for the best sound quality. Production files for NeoGS rev.CM can be found here
 http://svn.zxevo.ru/listing.php?repname=ngs&path=%2Fpcad%2FSolegstar%2F
 
-.mp3, .ogg, .aac, .mid, .rcp, .r36 and .sc5 files can't be played on NeoGS from
-drive N: (the SD card in NeoGS). The OS reads this drive with a program that
-runs on NeoGS itself, and the player replaces it with its own. Copy the files
-to another drive.
+.mp3, .ogg, .aac, .wav, .mid, .rcp, .r36 and .sc5 files can't be played on
+NeoGS from drive N: (the SD card in NeoGS). The OS reads this drive with a
+program that runs on NeoGS itself, and the player replaces it with its own.
+Copy the files to another drive.
 
 Fast data transfer to NeoGS (DMA)
 
 The option NeoGS DMA in the player's settings (O key) takes a lot of work off
-the CPU while .mp3, .ogg and .aac files are played on NeoGS. It is off by
-default.
+the CPU while .mp3, .ogg, .aac and .wav files are played on NeoGS. 16-bit .wav
+files also sound cleaner with it. It is off by default.
 
 ATM 8.1 and ZX Evolution work correctly. WARNING! DMA may DAMAGE the computer
 and NeoGS on ATM 7.x and older ATM boards with an adapter from Zorel. During
@@ -109,6 +110,32 @@ unmodified one.
 
 The player checks the transfer before the first song. If the data arrives with
 errors, it uses the normal ports and shows "DMA failed" in the player window.
+
+Playing WAV
+
+Only uncompressed files (PCM) are supported: 8 and 16 bits, mono and stereo,
+up to 48 kHz.
+
+On NeoGS with the option NeoGS DMA turned on (see above) 16-bit files are
+played in about 14 bits. In all other cases the card gets only 8 bits, so a
+16-bit file doesn't sound better than an 8-bit one, but takes twice as long to
+read from the disk.
+
+If the sound breaks up, the card doesn't get the data in time. That depends on
+the speed of the disk, the CPU and the card itself. Use a file with a lower
+sample rate, in mono or with 8 bits. As a rough guide, these should work:
+ - NeoGS on ZX Evolution     48 kHz, stereo, 16 bits (with DMA and a fast disk)
+ - NeoGS on ATM2             22 kHz, stereo, 8 bits
+ - MultiSound                22 kHz, stereo, 8 bits (32 kHz on ZX Evolution)
+ - GeneralSound              16 kHz, stereo, 8 bits or 44 kHz, mono, 8 bits
+
+The card outputs sound at 37500 Hz, so files with exactly this sample rate
+sound cleanest. You can make them with ffmpeg, replace pcm_u8 with pcm_s16le
+for 16 bits, add -ac 1 for mono:
+ffmpeg -i song.mp3 -ar 37500 -c:a pcm_u8 song.wav
+
+On NeoGS .wav files are quieter than .mp3 files. This is not an error: .mp3 is
+played by the codec, and .wav goes through another part of the card.
 
 Playing MIDI
 

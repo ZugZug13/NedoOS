@@ -20,6 +20,24 @@ CMDGETDMAHASH = 7 ;sends the DATAHASH of the first DMATESTSIZE bytes in the ring
 CMDDMAOFF = 8
 CMDDMAON = 9 ;has to be the last one, see processcommand
 
+;The program for WAV files leaves the variables of the firmware alone, so the firmware can continue without its memory test. The stack
+;of the firmware ends at this address
+WAVPROGSTART = 0x4400
+FWCOMMANDF3 = 0x0346 ;address of the warm start in the command table of the firmware
+;Commands of wavcode.asm, also CMDDMAOFF and CMDDMAON. 0xf3 and all others return to the firmware
+WAVCMDGETFREEBUFFERSPACE = 1
+WAVCMDPLAY = 2
+WAVBUFFEREMPTY = 127 ;free buffer space when everything has been played
+WAVFULL16BIT = 2
+
+	struct WAVPARAMS ;behind the jump at the start of wavcode.asm
+step dw 0 ;distance of two frames in the file, 1/65536 of a frame
+shortstep db 0 ;the same without the fraction, in bytes
+longstep db 0 ;one frame more, when the fraction overflows
+isstereo db 0
+is16bit db 0 ;1 = the card gets only the high bytes, WAVFULL16BIT = both
+	ends
+
 	MACRO WDC
 ;	in a,(SSTAT)
 ;	and M_MCRDY

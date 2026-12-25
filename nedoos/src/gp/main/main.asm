@@ -42,6 +42,7 @@ STARTUP_LOADER_ADDR = 0xfc00 ;the startup loader runs in the shared page at 0xc0
 	assert PLAYERSTART+vgmplrsize <= STARTUP_LOADER_ADDR
 	assert PLAYERSTART+moonxmsize <= STARTUP_LOADER_ADDR
 	assert STARTUP_LOADER_ADDR+loadercodesize <= 0x10000
+	assert RADIXSORT_WORKBUFFER+BROWSER_PAGE_FILE_COUNT*4 <= STARTUP_LOADER_ADDR ;showfirstscreen still runs there after the first folder was sorted
 STACK_ADDR = 0x4000
 
 	org PROGSTART
@@ -145,7 +146,7 @@ startplayer
 	call loadplaylist
 	ld hl,mainmsgtable
 	ld (currentmsgtable),hl
-	call processcommandline
+	jp showfirstscreen ;continues at playloop
 playloop
 isplaying=$+1
 	ld a,0
@@ -155,6 +156,8 @@ isplaying=$+1
 	call z,playnextfile
 checkmsgs
 	OS_GETKEY
+processkey
+;a = key
 	call tolower
 	ld hl,playloop
 	push hl
@@ -1983,6 +1986,7 @@ extensionmap
 	db "mp3",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "ogg",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "aac",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "wav",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "mid",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "rcp",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "r36",FILE_ATTRIB_INVALID_PLAYER_ID

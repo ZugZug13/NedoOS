@@ -1,7 +1,8 @@
 ; Player for NeoGS decoder chip (also GS/NeoGS .mod player)
 ; Supports a range of VLSI decoders: VS1001, VS1011, VS1003, VS1033, VS1053
 ; Also SMF and Recomposer (RCP) player for the real-time MIDI mode of VS1003, VS1033 and VS1053
-; LLM-generated code: the DMA mode (*dma*) and the MIDI part (*mid*) were written by Claude Opus (Anthropic) in Claude Code
+; Also WAV player for the DAC of General Sound and NeoGS
+; LLM-generated code: the DMA mode (*dma*), the MIDI part (*mid*) and the WAV part (*wav*) were written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -27,6 +28,15 @@ smftitlelength equ TITLELENGTH
 MIDVISUALIZERLIMIT = 8 ;events and bars per frame, as in pt3.asm: midsongplay never catches up, so drawing must not make a frame late
 	assert MIDVISUALIZERLIMIT <= 127 ;isvisualizertimeup.left is signed
 
+WAVBUFFER = BUFADDR+512 ;the rest of the last chunk is in front of it
+WAVREADSIZE = 8192 ;more would leave the card without data for too long
+WAVDMAREADSIZE = 15*1024 ;after every read the bursts have to wait for the next timer interrupt
+WAVHEADERREADSIZE = 1024
+WAVMAXCHUNKS = 64 ;a broken file could have a million of them
+WAVPAGESPERCALL = 16 ;4 KB on the card, then GP gets control
+WAVMAXRATE = 48000
+	assert WAVBUFFER+WAVDMAREADSIZE+512 <= BUFADDR+0x4000 ;the other page has the card tables
+
 	macro WAITGSCOMMAND failaddr
 ;waits until NeoGS has taken the command. No writes to memory, so it works while DMA is on
 ;spoils a, de
@@ -50,6 +60,7 @@ begin   PLAYERHEADER 0
 FILETYPE_MP3 = 1
 FILETYPE_MOD = 2
 FILETYPE_MID = 3
+FILETYPE_WAV = 4
 
 isfilesupported
 ;cde = file extension
@@ -57,6 +68,8 @@ isfilesupported
 	call ismidfile
 .disablemid=$+1
 	jr z,.checkmid
+	call iswavfile
+	jr z,.initwavvars
 	ld a,c
 	cp 'o'
 	jp nz,.checkaac
@@ -119,6 +132,22 @@ isfilesupported
 	ld a,FILETYPE_MID
 	ld (filetype),a
 	ret
+.initwavvars
+	ld hl,wavplayerwindowloading
+	ld (CUSTOMUIADDR),hl
+	ld a,FILETYPE_WAV
+	ld (filetype),a
+	ret
+
+iswavfile
+;cde = file extension
+;out: zf=1 if it is wav
+	ld a,c
+	cp 'w'
+	ret nz
+	ld hl,'av'
+	sbc hl,de
+	ret
 
 cleanupvars
 ;out: zf=0 so this function can be used as error handler
@@ -134,12 +163,18 @@ cleanupvars
 
 isfilesupportedgsonly
 ;specialized function for GeneralSound
+	call iswavfile
+	jr z,isfilesupported.initwavvars
 	ld a,c
 	cp 'm'
 	ret nz
 	ld hl,'od'
 	sbc hl,de
 	ret nz
+	ld a,(isfilesupported.disablemod)
+	sub 1
+	sbc a,a
+	ret nz ;disabled
 	jr isfilesupported.initmodvars
 
 ismodenabled
@@ -224,6 +259,10 @@ playerinit
 	ld (vsversion),a
 .settingsaddr=$+2
 	ld ix,0
+	call ismodenabled
+	jr z,$+6
+	xor a
+	ld (isfilesupported.disablemod),a
 	ld a,(vsversion)
 	cp SS_VER_VS1103+1
 	jr nc,.initgsonly
@@ -237,17 +276,10 @@ playerinit
 	ld de,chipidstr
 	ld bc,4
 	ldir
-	call ismodenabled
-	jr z,$+6
-	xor a
-	ld (isfilesupported.disablemod),a
 	call checkmididevicesettings
 	ld hl,ngsinitokstr
 	jr initcardtables
 .initgsonly
-	call ismodenabled
-	ld hl,playerdisabledstr
-	ret nz
 	ld hl,isfilesupportedgsonly
 	ld (ISFILESUPPORTEDPROCADDR),hl
 	ld hl,gsinitokstr
@@ -326,6 +358,8 @@ pageC000=$+1
 	ld a,(filetype)
 	cp FILETYPE_MOD
 	jp z,loadmod
+	cp FILETYPE_WAV
+	jp z,loadwav
 	ld a,(filehandle)
 	ld b,a
 	OS_GETFILESIZE
@@ -397,7 +431,7 @@ loadmid
 startmidicode
 ;starts midicode on the card and switches the codec to its MIDI mode
 ;out: zf=0 if successful, zf=1 if NeoGS doesn't answer
-	ld (midsendbyte.stack),sp
+	ld (gsnotanswering.stack),sp
 	xor a
 	ld (isdmaon),a
 	ld a,(cardtablespage)
@@ -409,21 +443,15 @@ startmidicode
 	ld hl,vs1053miditable
 	ld de,vs1053miditablesize
 	cp SS_VER_VS1053
-	jr z,.sendloop
+	jr z,.sendtable
 	ld hl,vs1003miditable
 	ld de,vs1003miditablesize
 	cp SS_VER_VS1003
-	jr z,.sendloop
+	jr z,.sendtable
 	ld hl,vs1033miditable
 	ld de,vs1033miditablesize
-.sendloop
-	ld a,(hl)
-	inc hl
-	call midsendbyte
-	dec de
-	ld a,d
-	or e
-	jr nz,.sendloop
+.sendtable
+	call gssendblock
 ;the time that the codec needs to start isn't documented, 100 milliseconds were enough in tests
 	ld b,5
 .waitloop
@@ -437,7 +465,7 @@ startmidicode
 midplay
 ;one frame
 ;out: zf=0 if still playing, zf=1 otherwise
-	ld (midsendbyte.stack),sp
+	ld (gsnotanswering.stack),sp
 	YIELD
 	ld a,(cardtablespage) ;rcpplayer is there
 	SETPGC000
@@ -485,16 +513,16 @@ midsendevent
 	cp 0xc0
 	push af
 	ld a,b
-	call midsendbyte
+	call gssendbyte
 	ld a,c
-	call midsendbyte
+	call gssendbyte
 	pop af
 	ret z
 	ld a,d
-midsendbyte
+gssendbyte
 ;a = byte
 ;keeps bc, de, hl
-;if NeoGS doesn't answer, midplay or startmidicode ends with zf=1
+;if the card doesn't answer, the function that has set gsnotanswering.stack ends with zf=1
 	out (GSDAT),a
 	push de
 	ld de,0
@@ -506,12 +534,51 @@ midsendbyte
 	ld a,d
 	or e
 	jr nz,.waitloop
-.stack=$+1
-	ld sp,0
-	jp gsfailed
+	jr gsnotanswering
 .taken
 	pop de
 	ret
+
+gssendblock
+;hl = data
+;de = size
+;spoils a
+	ld a,(hl)
+	inc hl
+	call gssendbyte
+	dec de
+	ld a,d
+	or e
+	jr nz,gssendblock
+	ret
+
+gssendcommand
+;a = command
+;the same as gssendbyte
+	out (GSCOM),a
+waitgscommand
+;waits until the card has taken the last command
+	push de
+	ld de,0
+.waitloop
+	in a,(GSCOM)
+	rrca
+	jr nc,.taken
+	dec de
+	ld a,d
+	or e
+	jr nz,.waitloop
+	jr gsnotanswering
+.taken
+	pop de
+	ret
+
+gsnotanswering
+;ends the function that has set .stack
+;out: zf=1
+.stack=$+1
+	ld sp,0
+	jp gsfailed
 
 smfdrumchannel
 ;d = 0 for a melodic channel, otherwise a drum channel, e = channel
@@ -655,8 +722,15 @@ musicunload
 	jr z,.unloadmod
 	cp FILETYPE_MID
 	jr z,.unloadmid
+	cp FILETYPE_WAV
+	jr z,.unloadwav
 	call closestream_file
 	call gscodereset
+;the starting firmware clears the command bit once more, the next command could get lost: wait until it takes one that does nothing
+;(not 0x1e, the kernel's driver for drive N: replaces it)
+	SC 0x1f
+	ld b,50
+	call wcloop
 	ld a,b
 	or a
 	ret nz
@@ -664,6 +738,13 @@ musicunload
 .unloadmid
 	call memorystreamfree
 	jp restartgs ;resets the codec too, this ends all notes and the MIDI mode
+.unloadwav
+	call closestream_file
+	call gssoftreset ;ends wavcode, without the memory test of a hard reset
+	ld a,b
+	or a
+	ret nz
+	jp restartgs
 .unloadmod
 ;warm reset
 	SC 0xf3
@@ -678,6 +759,8 @@ filetype=$+1
 	jp z,playmod
 	cp FILETYPE_MID
 	jp z,midplay
+	cp FILETYPE_WAV
+	jp z,playwav
 isdmaon=$+1
 	ld a,0
 	or a
@@ -865,6 +948,13 @@ initdma
 	ld a,(ix+GPSETTINGS.cpuspeed)
 	cp MIN_CPU_SPEED_FPGA
 	ret nc
+;a burst takes 2 ms at 3.5 MHz, so this many bursts take 12 ms on every computer
+	ld b,a
+	srl a
+	srl a
+	neg
+	add a,b
+	ld (playwav.burstspercall),a
 	ld hl,(ix+GPSETTINGS.neogsdma)
 	ld (selecttransfermode.setting),hl
 ;create the code that sends 256 bytes, it writes to a fixed address in gp.com
@@ -1079,6 +1169,10 @@ setdefaultstreaminfoui
 	ld (mp3codectext+CUSTOMUIPRINTTEXT.straddr),hl
 	ld (mp3modetext+CUSTOMUIPRINTTEXT.straddr),hl
 	ld (mp3bitratetext+CUSTOMUIPRINTTEXT.straddr),hl
+	ld hl,codectextstr
+	ld (mp3codeclabel+CUSTOMUIPRINTTEXT.straddr),hl
+	ld hl,bitratetextstr
+	ld (mp3bitratelabel+CUSTOMUIPRINTTEXT.straddr),hl
 	ret
 
 mp3bitratearraystr
@@ -1324,6 +1418,7 @@ paddingframedata_end
 	include "common/smf.asm"
 	include "common/rcp.asm"
 	include "moonmid/ui.asm"
+	include "ngsdec/wavplayer.asm"
 
 SS_VER_VS1001 = 0x00
 SS_VER_VS1011 = 0x10
@@ -1355,10 +1450,8 @@ nodevicestr
 	db "no device!\r\n",0
 playernamestr
 	db "GS/NeoGS",0
-playerdisabledstr
-	db "disabled!\r\n",0
 gsfailedstr
-	db "NeoGS doesn't answer!",0
+	db "GS/NeoGS doesn't answer!",0
 outofmemorystr
 	db "Out of memory!",0
 loadingerrorstr
@@ -1391,7 +1484,7 @@ neogsdriveerrorui
 	CUSTOMUIPRINTTEXT ,23,11,neogsdriveerror2str
 	CUSTOMUIDRAWEND
 
-codectextstr db "Codec:",0
+codectextstr db " Codec:",0
 bitratetextstr db "Bitrate:",0
 modetextstr db "Mode:",0
 uploadtextstr db "Upload:",0
@@ -1406,8 +1499,10 @@ mp3playerwindowui
 	CUSTOMUIPLAYPROGRESS ,8,11,musicprogress+1
 	CUSTOMUIPLAYTIME ,67,8
 	CUSTOMUISETCOLOR ,COLOR_PANEL_FILE
-	CUSTOMUIPRINTTEXT ,11,14,codectextstr
+mp3codeclabel
+	CUSTOMUIPRINTTEXT ,10,14,codectextstr
 	CUSTOMUIPRINTTEXT ,45,14,modetextstr
+mp3bitratelabel
 	CUSTOMUIPRINTTEXT ,9,15,bitratetextstr
 	CUSTOMUIPRINTTEXT ,43,15,uploadtextstr
 dmastatustext
@@ -1435,6 +1530,9 @@ gscode_end
 midicode
 	incbin "midicode.bin"
 midicode_end
+wavcode
+	incbin "wavcode.bin"
+wavcode_end
 	include "ngsdec/rtmidi.asm"
 cardtablesfree = $
 	ENT
@@ -1456,6 +1554,7 @@ currentpath
 	ds MAXPATH_sz
 sendpage ;created by initdma
 	ds 256/2*4+3
+wavvars WAVVARS
 smfinfo SMFINFO
 smfplayer SMFPLAYER
 	align 256 ;see moonmid/ui.asm
