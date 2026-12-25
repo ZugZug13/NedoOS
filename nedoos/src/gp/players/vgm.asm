@@ -20,6 +20,8 @@
 ;
 ; Custom playback rates via hardware timers:
 ;   MoonSound, TurboSound-FM, YM2608
+;
+; 2026-12-25: LLM-generated code: MoonSound check for sample blocks written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -30,6 +32,16 @@ HEADER_SIZE_MAX = 256
 TITLELENGTH = 64
 MEMORYSTREAMMAXPAGES = 250
 MEMORYSTREAMERRORMASK = 255 ; TODO: do we need to enforce loading the entire file?
+
+	struct VGMCHIP
+clockaddr dw 0
+command0 db 0
+handler0 dw 0
+command1 db 0
+handler1 dw 0
+prevchip dw 0
+;followed by the chip name
+	ends
 
 	org PLAYERSTART
 
@@ -272,10 +284,10 @@ settimerstub
 stoptimerstub
 	ret
 
-checkvgmchip
-;hl = header addr
-;de = chip name string
+initvgmchip
+;ix = VGMCHIP
 ;out: zf=1 if not found, zf=0 and c=255 otherwise
+	ld hl,(ix+VGMCHIP.clockaddr)
 	ld a,(hl)
 	inc hl
 	or (hl)
@@ -284,9 +296,12 @@ checkvgmchip
 	inc hl
 	or (hl)
 	ret z
-	push de
 	bit 6,(hl)
 	push af
+	ld hl,(lastchip)
+	ld (ix+VGMCHIP.prevchip),hl
+	ld (lastchip),ix
+	call swaphandlers
 .strend=$+1
 	ld hl,0
 .strcharleft=$+1
@@ -302,7 +317,12 @@ checkvgmchip
 	ld de,dualchipstr
 	call strncopy_detohl
 .singlechip
-	pop de
+	ld a,ixl
+	add a,VGMCHIP
+	ld e,a
+	adc a,ixh
+	sub e
+	ld d,a
 	call strncopy_detohl
 	ld (.strend),hl
 	ld a,b
@@ -311,11 +331,51 @@ checkvgmchip
 	ld c,a
 	ret
 
-	macro check_vgm_chip headeraddr,straddr
-	ld hl,headeraddr
-	ld de,straddr
-	call checkvgmchip
+	macro init_vgm_chip chipaddr
+	ld ix,chipaddr
+	call initvgmchip
 	endm
+
+swaphandlers
+;ix = VGMCHIP
+	ld a,(ix+VGMCHIP.command0)
+	ld de,(ix+VGMCHIP.handler0)
+	call .swap
+	ld (ix+VGMCHIP.handler0),de
+	ld a,(ix+VGMCHIP.command1)
+	ld de,(ix+VGMCHIP.handler1)
+	call .swap
+	ld (ix+VGMCHIP.handler1),de
+	ret
+.swap
+;a = command
+;de = handler
+;out: de = previous handler
+	add a,cmdtable%256
+	ld l,a
+	adc a,cmdtable/256
+	sub l
+	ld h,a
+	ld a,(hl)
+	ld (hl),e
+	ld e,a
+	inc h
+	ld a,(hl)
+	ld (hl),d
+	ld d,a
+	ret
+
+resetchipcommands
+;last chip first, chips can share commands
+lastchip=$+2
+	ld ix,0
+	ld a,ixl
+	or ixh
+	ret z
+	ld hl,(ix+VGMCHIP.prevchip)
+	ld (lastchip),hl
+	call swaphandlers
+	jr resetchipcommands
 
 	macro set_device_mask devicebit
 	ld hl,devicemask+devicebit/8
@@ -329,23 +389,24 @@ checkvgmchip
 
 inithardware
 ;out: zf=1 if hardware is found, zf=0 otherwise
+	call resetchipcommands
 	ld hl,vgmchipsstr
-	ld (checkvgmchip.strend),hl
+	ld (initvgmchip.strend),hl
 	ld a,VGM_CHIP_STR_MAX_LEN
-	ld (checkvgmchip.strcharleft),a
+	ld (initvgmchip.strcharleft),a
 ;init AY
-	check_vgm_chip HEADER_CLOCK_AY8910,ay8910str
+	init_vgm_chip ay8910chip
 	call nz,initAY8910
 ;init OPM
-	check_vgm_chip HEADER_CLOCK_YM2151,ym2151str
+	init_vgm_chip ym2151chip
 	call nz,initYM2151
 	jp nz,.missinghardwareerror
 ;init TFM
 	ld c,0
-	check_vgm_chip HEADER_CLOCK_YM2203,ym2203str
-	check_vgm_chip HEADER_CLOCK_YM2608,ym2608str
-	check_vgm_chip HEADER_CLOCK_SN76489,sn76489str
-	check_vgm_chip HEADER_CLOCK_YM2612,ym2612str
+	init_vgm_chip ym2203chip
+	init_vgm_chip ym2608chip
+	init_vgm_chip sn76489chip
+	init_vgm_chip ym2612chip
 	inc c
 	dec c
 .opninitfunc=$+1
@@ -353,28 +414,30 @@ inithardware
 	jp nz,.missinghardwareerror
 ;init Moonsound
 	ld c,0
-	check_vgm_chip HEADER_CLOCK_Y8950,y8950str
+	init_vgm_chip y8950chip
 	jr z,.nomsxmusic
 	push bc
 	check_device_mask DEVICE_OPNA_BIT
 	call z,initYM2608
 	pop bc
 .nomsxmusic
-	check_vgm_chip HEADER_CLOCK_YM3526,ym3526str
-	check_vgm_chip HEADER_CLOCK_YM3812,ym3812str
+	init_vgm_chip ym3526chip
+	init_vgm_chip ym3812chip
 	ld a,c
 	ld (useYM3812),a
-	check_vgm_chip HEADER_CLOCK_YMF262,ymf262str
-	inc c
-	dec c
-	jr nz,.opl4notneeded
-	check_vgm_chip HEADER_CLOCK_YMF278B,ymf278bstr
+	init_vgm_chip ymf262chip
+	push bc
+	init_vgm_chip ymf278bchip
+	pop de
 	jr z,.opl4notneeded
+	inc e
+	jr z,.opl4notneeded ;OPL3 is enough if there is another OPL chip
 	ld a,(moonsoundstatus)
 	cp 2
 	jr nz,.missinghardwareerror
-	or a
 .opl4notneeded
+	inc c
+	dec c
 	call nz,initYMF278B
 	jp nz,.missinghardwareerror
 ;zf=0 if there is no supported device
@@ -397,6 +460,9 @@ oomerrorstr
 	db "Not enough memory to load the module!",0
 gziperrorstr
 	db "Failed to decompress the file!",0
+vgmsignature
+	db "Vgm "
+VGMSIGNATURESIZE = $-vgmsignature
 
 playerdeinit
 	ret
@@ -457,12 +523,27 @@ ondataloaded
 	ld hl,0x8000
 	ld de,vgmheadercopy
 	ldir
+	ld hl,vgmheadercopy
+	ld de,vgmsignature
+	ld b,VGMSIGNATURESIZE
+.signatureloop
+	ld a,(de)
+	cp (hl)
+	jr nz,.notvgm
+	inc hl
+	inc de
+	djnz .signatureloop
 ;we've got the header, now we know which hardware we need
 	call inithardware
 	jr z,.checkfirstdatablock
+.failed
 	pop hl
 	pop de
 	ret
+.notvgm
+	ld hl,fileioerrorstr
+	ld (ERRORSTRINGADDR),hl
+	jr .failed
 .checkfirstdatablock
 	ld hl,(dataoffsetlo)
 	ld de,(dataoffsethi)
@@ -746,9 +827,6 @@ cmdAY8910
 	res 7,e
 	jp ssgwritemusiconlychip1
 
-cmdYMF262dp0 equ memorystreamread2
-cmdYMF262dp1 equ memorystreamread2
-
 cmddatablock
 	memory_stream_read_2 a,e ;a = 0x66 guard, e = type
 	cp 0x66
@@ -772,10 +850,15 @@ y8950datablockhandler=$+1
 	cp 0x81
 opnadatablockhandler=$+1
 	jp z,$+3
+	ld a,(moonsoundstatus)
+	cp 2
+	jr nz,.skipdatablock
+	ld a,e
 	cp 0x84
 	jp z,opl4loadromdatablock
 	cp 0x87
 	jp z,opl4loadramdatablock
+.skipdatablock
 	push de
 	push bc
 	call memorystreamgetpos
@@ -958,22 +1041,22 @@ cmdtable
 	db skip3           %256 ; 4D
 	db skip3           %256 ; 4E
 	db skip2           %256 ; 4F
-	db cmdSN76489      %256 ; 50
-	db cmdYM2413       %256 ; 51
-	db cmdYM2612p0_tfm %256 ; 52
-	db cmdYM2612p1_tfm %256 ; 53
-	db cmdYM2151       %256 ; 54
-	db cmdYM2203_tfm   %256 ; 55
-	db cmdYM2608p0_tfm %256 ; 56
-	db cmdYM2608p1_tfm %256 ; 57
-	db cmdunsupported  %256 ; 58
-	db cmdunsupported  %256 ; 59
-	db cmdYM3812       %256 ; 5A
-	db cmdYM3526       %256 ; 5B
-	db cmdY8950_opl3   %256 ; 5C
+	db skip2           %256 ; 50
+	db skip3           %256 ; 51
+	db skip3           %256 ; 52
+	db skip3           %256 ; 53
+	db skip3           %256 ; 54
+	db skip3           %256 ; 55
+	db skip3           %256 ; 56
+	db skip3           %256 ; 57
+	db skip3           %256 ; 58
+	db skip3           %256 ; 59
+	db skip3           %256 ; 5A
+	db skip3           %256 ; 5B
+	db skip3           %256 ; 5C
 	db skip3           %256 ; 5D
-	db cmdYMF262p0     %256 ; 5E
-	db cmdYMF262p1     %256 ; 5F
+	db skip3           %256 ; 5E
+	db skip3           %256 ; 5F
 	db cmdunsupported  %256 ; 60
 	db waitvar         %256 ; 61
 	db wait735         %256 ; 62
@@ -1038,22 +1121,22 @@ cmdtable
 	db cmdunsupported  %256 ; 9D
 	db cmdunsupported  %256 ; 9E
 	db cmdunsupported  %256 ; 9F
-	db cmdAY8910       %256 ; A0
+	db skip3           %256 ; A0
 	db skip3           %256 ; A1
-	db cmdunsupported  %256 ; A2
-	db cmdunsupported  %256 ; A3
-	db cmdYM2151dp     %256 ; A4
-	db cmdYM2203dp_tfm %256 ; A5
+	db skip3           %256 ; A2
+	db skip3           %256 ; A3
+	db skip3           %256 ; A4
+	db skip3           %256 ; A5
 	db skip3           %256 ; A6
 	db skip3           %256 ; A7
 	db skip3           %256 ; A8
 	db skip3           %256 ; A9
-	db cmdYM3812dp     %256 ; AA
-	db cmdYM3526dp     %256 ; AB
-	db cmdY8950dp_opl3 %256 ; AC
+	db skip3           %256 ; AA
+	db skip3           %256 ; AB
+	db skip3           %256 ; AC
 	db skip3           %256 ; AD
-	db cmdYMF262dp0    %256 ; AE
-	db cmdYMF262dp0    %256 ; AF
+	db skip3           %256 ; AE
+	db skip3           %256 ; AF
 	db skip3           %256 ; B0
 	db skip3           %256 ; B1
 	db skip3           %256 ; B2
@@ -1086,7 +1169,7 @@ cmdtable
 	db skip4           %256 ; CD
 	db skip4           %256 ; CE
 	db skip4           %256 ; CF
-	db cmdYMF278B      %256 ; D0
+	db skip4           %256 ; D0
 	db skip4           %256 ; D1
 	db cmdunsupported  %256 ; D2
 	db skip4           %256 ; D3
@@ -1214,22 +1297,22 @@ cmdtable
 	db skip3           /256 ; 4D
 	db skip3           /256 ; 4E
 	db skip2           /256 ; 4F
-	db cmdSN76489      /256 ; 50
-	db cmdYM2413       /256 ; 51
-	db cmdYM2612p0_tfm /256 ; 52
-	db cmdYM2612p1_tfm /256 ; 53
-	db cmdYM2151       /256 ; 54
-	db cmdYM2203_tfm   /256 ; 55
-	db cmdYM2608p0_tfm /256 ; 56
-	db cmdYM2608p1_tfm /256 ; 57
-	db cmdunsupported  /256 ; 58
-	db cmdunsupported  /256 ; 59
-	db cmdYM3812       /256 ; 5A
-	db cmdYM3526       /256 ; 5B
-	db cmdY8950_opl3   /256 ; 5C
+	db skip2           /256 ; 50
+	db skip3           /256 ; 51
+	db skip3           /256 ; 52
+	db skip3           /256 ; 53
+	db skip3           /256 ; 54
+	db skip3           /256 ; 55
+	db skip3           /256 ; 56
+	db skip3           /256 ; 57
+	db skip3           /256 ; 58
+	db skip3           /256 ; 59
+	db skip3           /256 ; 5A
+	db skip3           /256 ; 5B
+	db skip3           /256 ; 5C
 	db skip3           /256 ; 5D
-	db cmdYMF262p0     /256 ; 5E
-	db cmdYMF262p1     /256 ; 5F
+	db skip3           /256 ; 5E
+	db skip3           /256 ; 5F
 	db cmdunsupported  /256 ; 60
 	db waitvar         /256 ; 61
 	db wait735         /256 ; 62
@@ -1294,22 +1377,22 @@ cmdtable
 	db cmdunsupported  /256 ; 9D
 	db cmdunsupported  /256 ; 9E
 	db cmdunsupported  /256 ; 9F
-	db cmdAY8910       /256 ; A0
+	db skip3           /256 ; A0
 	db skip3           /256 ; A1
-	db cmdunsupported  /256 ; A2
-	db cmdunsupported  /256 ; A3
-	db cmdYM2151dp     /256 ; A4
-	db cmdYM2203dp_tfm /256 ; A5
+	db skip3           /256 ; A2
+	db skip3           /256 ; A3
+	db skip3           /256 ; A4
+	db skip3           /256 ; A5
 	db skip3           /256 ; A6
 	db skip3           /256 ; A7
 	db skip3           /256 ; A8
 	db skip3           /256 ; A9
-	db cmdYM3812dp     /256 ; AA
-	db cmdYM3526dp     /256 ; AB
-	db cmdY8950dp_opl3 /256 ; AC
+	db skip3           /256 ; AA
+	db skip3           /256 ; AB
+	db skip3           /256 ; AC
 	db skip3           /256 ; AD
-	db cmdYMF262dp0    /256 ; AE
-	db cmdYMF262dp0    /256 ; AF
+	db skip3           /256 ; AE
+	db skip3           /256 ; AF
 	db skip3           /256 ; B0
 	db skip3           /256 ; B1
 	db skip3           /256 ; B2
@@ -1342,7 +1425,7 @@ cmdtable
 	db skip4           /256 ; CD
 	db skip4           /256 ; CE
 	db skip4           /256 ; CF
-	db cmdYMF278B      /256 ; D0
+	db skip4           /256 ; D0
 	db skip4           /256 ; D1
 	db cmdunsupported  /256 ; D2
 	db skip4           /256 ; D3
@@ -1431,7 +1514,10 @@ decompressfiletomemorystream
 	ld de,hl
 	OS_SEEKHANDLE
 	ld hl,(memorystreamsize+0)
+	ld (expectedsizelo),hl
 	ld a,(memorystreamsize+2)
+	and 0x3f ;progress counts 16 KB pages in one byte
+	ld (expectedsizehi),a
 	call setuploadingprogress
 ;init memory stream
 	xor a
@@ -1498,6 +1584,9 @@ GzipReadInputBuffer
 	ld de,InputBuffer
 	ld hl,InputBufSize
 	call readstream_file
+	ld a,h
+	or l
+	jp z,GzipThrowException ;the file is cut off
 	pop iy,ix,hl,de,bc,af
 	exx
 	ex af,af'
@@ -1562,6 +1651,16 @@ GzipWriteOutputBuffer
 	inc bc
 	ld (memorystreamsize+2),bc
 	ex de,hl
+	push hl
+expectedsizelo=$+1
+	ld hl,0
+	or a
+	sbc hl,de
+expectedsizehi=$+1
+	ld hl,0
+	sbc hl,bc
+	jp c,GzipThrowException
+	pop hl
 	ld de,OutputBuffer
 ;copy data to memory stream
 	ld bc,hl
@@ -1602,6 +1701,7 @@ drawloadingprogress
 .callback=$+1
 	jp 0
 
+GZIP_CRC32 = 0 ;files are checked by size
 	include "common/gunzip.asm"
 
 initAY8910
@@ -1700,11 +1800,9 @@ stoptimerproc=$+1
 	call cleanupvars
 	jp memorystreamfree
 
-	macro set_cmd_handler cmd,handler
-	ld hl,cmdtable+cmd
-	ld (hl),handler%256
-	inc h
-	ld (hl),handler/256
+	macro set_cmd_handler handleraddr,handler
+	ld hl,handler
+	ld (handleraddr),hl
 	endm
 
 enableopna
@@ -1718,13 +1816,15 @@ enableopna
 	ld (settimerproc),hl
 	ld hl,opnastoptimers
 	ld (stoptimerproc),hl
-	set_cmd_handler 0x52,cmdYM2612p0_opna
-	set_cmd_handler 0x53,cmdYM2612p1_opna
-	set_cmd_handler 0x55,cmdYM2203_opna
-	set_cmd_handler 0x56,cmdYM2608p0_opna
-	set_cmd_handler 0x57,cmdYM2608p1_opna
-	set_cmd_handler 0x5c,cmdY8950_opna
-	set_cmd_handler 0xa5,cmdYM2203dp_opna
+	set_cmd_handler ym2612chip.handler0,cmdYM2612p0_opna
+	set_cmd_handler ym2612chip.handler1,cmdYM2612p1_opna
+	set_cmd_handler sn76489chip.handler0,cmdYM2612p0_opna
+	set_cmd_handler sn76489chip.handler1,cmdYM2612p1_opna
+	set_cmd_handler ym2203chip.handler0,cmdYM2203_opna
+	set_cmd_handler ym2203chip.handler1,cmdYM2203dp_opna
+	set_cmd_handler ym2608chip.handler0,cmdYM2608p0_opna
+	set_cmd_handler ym2608chip.handler1,cmdYM2608p1_opna
+	set_cmd_handler y8950chip.handler0,cmdY8950_opna
 	ret
 
 cmdY8950_opna
@@ -1820,14 +1920,6 @@ cmdYM2608p1_opna
 	memory_stream_read_2 e,d
 	jp opnawritemusiconlyfm2
 
-cmdSN76489
-	memory_stream_read_1 a
-	ret
-
-cmdYM2413
-	memory_stream_read_2 e,d
-	ret
-
 samplecounttotimestring
 ;hl'hl = 32 bit sample count
 ;de = string buffer
@@ -1899,17 +1991,30 @@ VGM_CHIP_STR_MAX_LEN = 27
 vgmchipsstr ds VGM_CHIP_STR_MAX_LEN+1
 chipseparatorstr db ", ",0
 dualchipstr db "Dual-",0
-ay8910str db "AY8910",0
-sn76489str db "SN76489",0
-ym2151str db "YM2151",0
-ym2203str db "YM2203",0
-ym2608str db "YM2608",0
-ym2612str db "YM2612",0
-y8950str db "MSX-AUDIO",0
-ym3526str db "YM3526",0
-ym3812str db "YM3812",0
-ymf262str db "YMF262",0
-ymf278bstr db "YMF278B",0
+;a record can't have the same command twice, 0x51 is always skipped
+ay8910chip VGMCHIP HEADER_CLOCK_AY8910,0xa0,cmdAY8910,0x51,skip3
+	db "AY8910",0
+;VGM 1.01 and older have no YM2612 clock
+sn76489chip VGMCHIP HEADER_CLOCK_SN76489,0x52,cmdYM2612p0_tfm,0x53,cmdYM2612p1_tfm
+	db "SN76489",0
+ym2151chip VGMCHIP HEADER_CLOCK_YM2151,0x54,cmdYM2151,0xa4,cmdYM2151dp
+	db "YM2151",0
+ym2203chip VGMCHIP HEADER_CLOCK_YM2203,0x55,cmdYM2203_tfm,0xa5,cmdYM2203dp_tfm
+	db "YM2203",0
+ym2608chip VGMCHIP HEADER_CLOCK_YM2608,0x56,cmdYM2608p0_tfm,0x57,cmdYM2608p1_tfm
+	db "YM2608",0
+ym2612chip VGMCHIP HEADER_CLOCK_YM2612,0x52,cmdYM2612p0_tfm,0x53,cmdYM2612p1_tfm
+	db "YM2612",0
+y8950chip VGMCHIP HEADER_CLOCK_Y8950,0x5c,cmdY8950_opl3,0xac,cmdY8950dp_opl3
+	db "MSX-AUDIO",0
+ym3526chip VGMCHIP HEADER_CLOCK_YM3526,0x5b,cmdYM3526,0xab,cmdYM3526dp
+	db "YM3526",0
+ym3812chip VGMCHIP HEADER_CLOCK_YM3812,0x5a,cmdYM3812,0xaa,cmdYM3812dp
+	db "YM3812",0
+ymf262chip VGMCHIP HEADER_CLOCK_YMF262,0x5e,cmdYMF262p0,0x5f,cmdYMF262p1
+	db "YMF262",0
+ymf278bchip VGMCHIP HEADER_CLOCK_YMF278B,0xd0,cmdYMF278B,0x51,skip3
+	db "YMF278B",0
 vgmdatablocktextstr db "(AD)PCM Samples: "
 vgmdatablocksizestr ds 10
 nonestr db "None",0
@@ -1960,9 +2065,7 @@ GzipWorkBuffersStart = SYSTEM_MEMORY_END
 vgmheadercopy = $
 vgmheadercopyend = vgmheadercopy+HEADER_SIZE_MAX
 GzipOutputBuffersStart = vgmheadercopyend
-waveheaderbuffer = vgmheadercopyend
-waveheaderbufferend = waveheaderbuffer+WAVEHEADERBUFFERSIZE
-titlestr = waveheaderbufferend
+titlestr = vgmheadercopyend
 titlestrend = titlestr+TITLELENGTH
 
 HEADER_CLOCK_SN76489 = vgmheadercopy+0x0c

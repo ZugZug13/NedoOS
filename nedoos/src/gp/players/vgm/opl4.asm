@@ -1,5 +1,3 @@
-WAVEHEADERBUFFERSIZE = MOONRAMWAVETABLESIZE*MOONWAVEHEADERSIZE
-
 opl4writemusiconlyfm1
 ;skips writes to control registers
 ;e = register
@@ -174,22 +172,25 @@ opl4loadromdatablock
 ;patch all 128 headers that LSI can read from RAM
 	ld a,1
 	ld (isromloaded),a
+	ld ix,waveheaderfirstbyte
 	ld hl,MOONSOUNDROMSIZE%65536
-	ld d,MOONSOUNDROMSIZE/65536
-	ld bc,WAVEHEADERBUFFERSIZE
-	ld ix,waveheaderbuffer
-	call opl4readmemory
-	ld hl,waveheaderbuffer
-	ld de,MOONWAVEHEADERSIZE
 	ld b,MOONRAMWAVETABLESIZE
-.loop	set 5,(hl) ;set base address in RAM area
-	add hl,de
-	djnz .loop
-	ld hl,MOONSOUNDROMSIZE%65536
+.loop	push bc
 	ld d,MOONSOUNDROMSIZE/65536
-	ld bc,WAVEHEADERBUFFERSIZE
-	ld ix,waveheaderbuffer
-	jp opl4writememory
+	ld bc,1
+	call opl4readmemory
+	set 5,(ix) ;set base address in RAM area
+	ld d,MOONSOUNDROMSIZE/65536
+	ld bc,1
+	call opl4writememory
+	ld bc,MOONWAVEHEADERSIZE
+	add hl,bc
+	pop bc
+	djnz .loop
+	ret
+
+waveheaderfirstbyte
+	db 0
 
 settimerstep
 ;a = rate in hz

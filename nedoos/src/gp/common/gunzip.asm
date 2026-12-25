@@ -14,6 +14,7 @@
 ; Defines
 ;   GzipOutputBuffersStart
 ;   GzipWorkBuffersStart
+;   GZIP_CRC32: 1 = check the CRC32, 0 = exclude it from compilation
 ;
 
 ; Read a single bit from the input.
@@ -39,9 +40,11 @@ FLAG_RESERVED:	equ #20	; #E0
 		ld hl,0
 		ld (OutputCount + 0),hl
 		ld (OutputCount + 2),hl
+		IF GZIP_CRC32
 		ld hl,0xffff
 		ld (Crc32Value + 0),hl
 		ld (Crc32Value + 2),hl
+		ENDIF
 		xor a
 		ld (InputBits),a
 		ld hl,InputBufferEnd - 1
@@ -127,6 +130,7 @@ InflateLoop:	call PrepareRead
 ; Verify the decompressed data
 ; Read expected values from file
 		ld de,(InputBufPos)
+		IF GZIP_CRC32
 		call ReadByte
 		ld l,a	; bits 7-0
 		call ReadByte
@@ -137,6 +141,10 @@ InflateLoop:	call PrepareRead
 		call ReadByte
 		ld h,a	; bits 31-24
 		push hl	; expected crc bits 31-16
+		ELSE
+		ld hl,4
+		call SkipInputBytes
+		ENDIF
 
 		call ReadByte
 		ld l,a	; bits 7-0
@@ -160,6 +168,7 @@ InflateLoop:	call PrepareRead
 SizeError:	ld hl,TextSizeError
 		jp nz,GzipExitWithError
 
+		IF GZIP_CRC32
 ; Verify CRC
 		pop hl			; hl = expected crc bits 31-16
 		pop de			; de = expected crc bits 15-0
@@ -176,6 +185,9 @@ SizeError:	ld hl,TextSizeError
 		ret z			; ok
 CrcError:	ld hl,TextCrcError
 		jp GzipExitWithError
+		ELSE
+		ret
+		ENDIF
 
 
 ; Skip zero-terminated string
@@ -3054,6 +3066,7 @@ FinishBlock2:	push bc
 		ld (OutputCount + 2),hl
 SkipInc64:
 
+		IF GZIP_CRC32
 ; Update CRC32
 		ld a,(NoCrcCheck)
 		or a
@@ -3181,6 +3194,7 @@ CRC32End:	exx
 		pop bc
 		exx
 SkipCrcUpdate:
+		ENDIF
 
 ; Write data to file
 		ld de,OutputBuffer
@@ -3213,8 +3227,10 @@ TextLengthErr:
 ; -- Set by parsing the gzip header --
 HeaderFlags:	db 0
 
+		IF GZIP_CRC32
 ; -- Filled in by parsing the command line --
 NoCrcCheck:	db 0	; non-zero when running without crc check
+		ENDIF
 
 ; -- Used during building the dynamic alphabet --
 ; Strictly speaking we only need to store the LSB of the following two values.
@@ -3229,7 +3245,9 @@ InputBits:	db 0		; partially consumed byte, 0 -> start new byte
 
 ; -- Used for writing the output file
 OutputCount:	ds 4		; 32-bit value
+		IF GZIP_CRC32
 Crc32Value:	ds 4,#FF	; 32-bit value
+		ENDIF
 OutputBufPos:	dw OutputBuffer
 
 ; === Constant tables ===
@@ -3260,6 +3278,7 @@ FixedDistLen:	db 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5
 FixedDistCount:	equ $ - FixedDistLen
 
 
+		IF GZIP_CRC32
 ; -- CRC32 lookup table --
 CRC32Table:	; uint32_t[256]
 		; bits 0-7
@@ -3397,6 +3416,7 @@ CRC32Table:	; uint32_t[256]
 		db #ae, #d9, #40, #37, #a9, #de, #47, #30
 		db #bd, #ca, #53, #24, #ba, #cd, #54, #23
 		db #b3, #c4, #5d, #2a, #b4, #c3, #5a, #2d
+		ENDIF
 
 
 ; === Buffers ===
