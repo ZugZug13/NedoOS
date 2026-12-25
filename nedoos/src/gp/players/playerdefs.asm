@@ -36,6 +36,7 @@ drawprogresscallback dw 0
 drawcustomui dw 0
 idlemusichook dw 0
 drawverticalbar dw 0 ;gp.com code for visualizers, much faster than drawcustomui
+jumptopage4000 dw 0 ;gp.com code for players with a second page at 0x4000
 usemp3 dw 0
 usemwm dw 0
 usept3 dw 0

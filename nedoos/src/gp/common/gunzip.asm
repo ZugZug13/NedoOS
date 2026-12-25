@@ -14,7 +14,7 @@
 ; Defines
 ;   GzipOutputBuffersStart
 ;   GzipWorkBuffersStart
-;   GZIP_CRC32: 1 = check the CRC32, 0 = exclude it from compilation
+;   GZIPCRC32: define it to check the CRC32
 ;
 
 ; Read a single bit from the input.
@@ -40,7 +40,7 @@ FLAG_RESERVED:	equ #20	; #E0
 		ld hl,0
 		ld (OutputCount + 0),hl
 		ld (OutputCount + 2),hl
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 		ld hl,0xffff
 		ld (Crc32Value + 0),hl
 		ld (Crc32Value + 2),hl
@@ -130,7 +130,7 @@ InflateLoop:	call PrepareRead
 ; Verify the decompressed data
 ; Read expected values from file
 		ld de,(InputBufPos)
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 		call ReadByte
 		ld l,a	; bits 7-0
 		call ReadByte
@@ -168,7 +168,7 @@ InflateLoop:	call PrepareRead
 SizeError:	ld hl,TextSizeError
 		jp nz,GzipExitWithError
 
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 ; Verify CRC
 		pop hl			; hl = expected crc bits 31-16
 		pop de			; de = expected crc bits 15-0
@@ -3066,7 +3066,7 @@ FinishBlock2:	push bc
 		ld (OutputCount + 2),hl
 SkipInc64:
 
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 ; Update CRC32
 		ld a,(NoCrcCheck)
 		or a
@@ -3227,7 +3227,7 @@ TextLengthErr:
 ; -- Set by parsing the gzip header --
 HeaderFlags:	db 0
 
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 ; -- Filled in by parsing the command line --
 NoCrcCheck:	db 0	; non-zero when running without crc check
 		ENDIF
@@ -3245,7 +3245,7 @@ InputBits:	db 0		; partially consumed byte, 0 -> start new byte
 
 ; -- Used for writing the output file
 OutputCount:	ds 4		; 32-bit value
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 Crc32Value:	ds 4,#FF	; 32-bit value
 		ENDIF
 OutputBufPos:	dw OutputBuffer
@@ -3278,7 +3278,7 @@ FixedDistLen:	db 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5
 FixedDistCount:	equ $ - FixedDistLen
 
 
-		IF GZIP_CRC32
+		ifdef GZIPCRC32
 ; -- CRC32 lookup table --
 CRC32Table:	; uint32_t[256]
 		; bits 0-7

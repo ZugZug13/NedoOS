@@ -21,7 +21,7 @@
 ; Custom playback rates via hardware timers:
 ;   MoonSound, TurboSound-FM, YM2608
 ;
-; 2026-12-25: LLM-generated code: MoonSound check for sample blocks written by Claude Opus (Anthropic) in Claude Code
+; 2026-12-25: LLM-generated code: MoonSound check for sample blocks, gunzip in its own page written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -29,6 +29,7 @@
 
 HEADER_DATA_OFFSET = 0x8034
 HEADER_SIZE_MAX = 256
+GUNZIP_CODE_ADDR = PLAYERSTART ;in its own page
 TITLELENGTH = 64
 MEMORYSTREAMMAXPAGES = 250
 MEMORYSTREAMERRORMASK = 255 ; TODO: do we need to enforce loading the entire file?
@@ -73,11 +74,14 @@ playerinit
 ;ix = GPSETTINGS
 ;a = player page
 ;out: zf=1 if init is successful, hl=init message
+	ld (callgunzip.playerpage),a
 	ld a,(ix+GPSETTINGS.sharedpages+0) : ld (page8000),a
 	ld a,(ix+GPSETTINGS.sharedpages+1) : ld (pageC000),a
 	ld a,(ix+GPSETTINGS.sharedpages+2) : ld (filedatapage),a
 	ld hl,(ix+GPSETTINGS.drawprogresscallback)
 	ld (drawloadingprogress.callback),hl
+	ld hl,(ix+GPSETTINGS.jumptopage4000)
+	ld (jumptogunzip.jumptopage4000),hl
 	ld a,(ix+GPSETTINGS.tfmstatus)
 	ld (tfmstatus),a
 	cp 1
@@ -94,6 +98,18 @@ playerinit
 	call nz,enableopna
 ;hardware detection is done when loading VGM
 	call cleanupvars
+;move gunzip to its own page
+	OS_NEWPAGE
+	or a
+	ld hl,oomerrorstr
+	ret nz
+	ld a,e
+	ld (gunzippage),a
+	SETPGC000
+	ld hl,gunzipcode
+	ld de,0xc000
+	ld bc,gunzipcodesize
+	ldir
 	ld hl,initokstr
 	xor a
 	ret
@@ -465,6 +481,9 @@ vgmsignature
 VGMSIGNATURESIZE = $-vgmsignature
 
 playerdeinit
+gunzippage=$+1
+	ld e,0
+	OS_DELPAGE
 	ret
 
 	include "../_sdk/file.asm"
@@ -1536,11 +1555,25 @@ decompressfiletomemorystream
 ;decompress
 	call setsharedpages
 	ld (savedSP),sp
-	call GzipExtract
+	call callgunzip
 	call closestream_file
 	call restoreappdata
 	xor a
 	ret
+
+callgunzip
+.playerpage=$+1
+	ld d,0
+	ld ix,(jumptogunzip.jumptopage4000)
+	ld hl,gunzipstart
+	jr jumptogunzip
+returntogunzip
+	pop hl
+jumptogunzip
+;hl = address in the page of gunzip
+	ld a,(gunzippage)
+.jumptopage4000=$+1
+	jp 0
 
 restoreappdata
 filedatapage=$+1
@@ -1590,11 +1623,11 @@ GzipReadInputBuffer
 	pop iy,ix,hl,de,bc,af
 	exx
 	ex af,af'
-	ret
+	jp returntogunzip
 
 GzipWriteOutputBuffer
-;de = OutputBuffer
-;hl = size
+;de = size
+	ex de,hl
 	ld a,l
 	add a,0xff
 	ld a,h
@@ -1602,7 +1635,7 @@ GzipWriteOutputBuffer
 	rlca
 	rlca
 	and 3
-	ret z
+	jp z,returntogunzip
 	ld b,a
 	exx
 	ex af,af'
@@ -1665,6 +1698,11 @@ expectedsizehi=$+1
 ;copy data to memory stream
 	ld bc,hl
 	add hl,de
+	set 7,d ;the page of gunzip is mapped at 0xc000 to read the buffer
+	push bc
+	ld a,(gunzippage)
+	SETPGC000
+	pop bc
 	bit 7,h
 	jr z,.below8000
 	push hl
@@ -1695,14 +1733,12 @@ expectedsizehi=$+1
 	pop iy,ix,hl,de,bc,af
 	exx
 	ex af,af'
-	jp setsharedpages
+	call setsharedpages
+	jp returntogunzip
 
 drawloadingprogress
 .callback=$+1
 	jp 0
-
-GZIP_CRC32 = 0 ;files are checked by size
-	include "common/gunzip.asm"
 
 initAY8910
 	call ssginit
@@ -2059,12 +2095,17 @@ playerwindowui
 	CUSTOMUISEPARATOR ,7,17,66,196,196,196
 	CUSTOMUIVERTICALLINE ,74,9,8
 	CUSTOMUIDRAWEND
+
+gunzipcode
+	disp GUNZIP_CODE_ADDR
+	include "vgm/gunzippage.asm"
+	ent
+gunzipcodesize=$-gunzipcode
 end
 
 GzipWorkBuffersStart = SYSTEM_MEMORY_END
-vgmheadercopy = $
+vgmheadercopy = gunzipcode ;playerinit has moved it
 vgmheadercopyend = vgmheadercopy+HEADER_SIZE_MAX
-GzipOutputBuffersStart = vgmheadercopyend
 titlestr = vgmheadercopyend
 titlestrend = titlestr+TITLELENGTH
 

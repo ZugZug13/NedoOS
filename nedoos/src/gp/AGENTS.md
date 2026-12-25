@@ -46,7 +46,7 @@ and stop there. Later files `incbin` the outputs of earlier ones. `build.bat` do
 | Address | What |
 |---|---|
 | below `PROGSTART` | system area, `COMMANDLINE` |
-| `PROGSTART` to `SYSTEM_MEMORY_END` | start of `gp.com`: only the progress callback, `idlemusichook` and their data |
+| `PROGSTART` to `SYSTEM_MEMORY_END` | start of `gp.com`: only the progress callback, `idlemusichook`, `jumptopage4000` and their data |
 | `SYSTEM_MEMORY_END` to the limit assert | the rest of the core, then its variables. Partly borrowed while a VGZ is unpacked |
 | above that, up to `STACK_ADDR` | stack |
 | `PLAYERSTART` to `PLAYEREND` | the active player, in a page of its own |
@@ -64,10 +64,10 @@ The limit assert is the one right after the last variable in `main.asm`, it rese
 ### VGZ
 
 To unpack a VGZ, `vgm.asm` copies the core's memory from `GzipWorkBuffersStart` to `GzipWorkBuffersEnd` to `sharedpages+2`, uses it for gunzip and copies
-it back at the end. The output buffers (`GzipOutputBuffersStart`, `GzipOutputBuffersEnd`) fill the end of the player page and most of both shared
-pages. During that time:
+it back at the end. gunzip runs in a page of its own (`vgm/gunzippage.asm`), it and its handlers in the player page call each other with `jumptopage4000`.
+The output buffers (`GzipOutputBuffersStart`, `GzipOutputBuffersEnd`) fill the rest of that page and most of both shared pages. During that time:
 
-- The only core code that may run is `drawprogresscallback`. It and everything it calls must be below `SYSTEM_MEMORY_END`. So the progress bar uses OS
+- The only core code that may run is `jumptopage4000` and `drawprogresscallback`. They and everything they call must be below `SYSTEM_MEMORY_END`. So the progress bar uses OS
   calls and not `textscreen.asm`.
 - Its variables must be outside of the borrowed range. `musicprogress` is safe only because it is one of the last variables of the core. **No assert
   checks this**: if the variables before it get smaller, it moves into the range. After every change of the layout compare it in `main.sym` with
@@ -75,7 +75,7 @@ pages. During that time:
 - `idlemusichook` can still be called by the interrupt after an AY song, so it must stay below `SYSTEM_MEMORY_END`, too.
 - `GPSETTINGS`, `drawcustomui` and all other callbacks don't exist. Copy what you need in `playerinit`.
 - Every way out, errors included, has to go through `restoreappdata` (see `GzipThrowException`).
-- `ondataloaded` already parses the header and the first data blocks. It must not write behind `vgmheadercopyend`: gunzip copies from its output
+- `ondataloaded` already parses the header and the first data blocks. It must not write to the shared pages: gunzip copies from its output
   buffer there, it's also the history.
 
 A mistake here crashes only VGZ files, while they load. Load several big ones after every change in the core.
@@ -111,7 +111,6 @@ What follows from that:
   saved binary: use `label = $`, `equ` or a struct instance, and put `savebin` where the other players have it.
 - `gp.plr` is made of parts (`plrpart1size` and so on), each less than 64 KB. Put a new player into the last one, or start another part.
 - The number of players is limited by `FILE_ATTRIB_INVALID_PLAYER_ID` (assert).
-- `vgm.asm` also has to leave room for the gunzip buffers behind its code, see the asserts at its end.
 
 ## Size limits: the core
 
@@ -220,7 +219,7 @@ a player because of that. In your report say what you tested, on which machine a
 - `F00` ends a MOD or XM song. MOD files with more than `MODMAXCHANNELS` channels are refused.
 - The option for OPL3-only cards (BomgeMoon) stays: detecting them by the OPL4 status bit was tried and isn't reliable.
 - Files that can't be played are skipped silently in the playlist.
-- VGZ files are checked by size and by "Vgm " at the start, not by CRC (`GZIP_CRC32 = 0`): calculating it took 40% of the loading time.
+- VGZ files are checked by size and by "Vgm " at the start, not by CRC (`GZIPCRC32` is not defined): calculating it took 40% of the loading time.
 - VGM commands are skipped unless `initvgmchip` finds their chip in the header. A new chip needs a `VGMCHIP` record with its handlers and an
   `init_vgm_chip` line in `inithardware`. `cmdtable` keeps the skips, don't put handlers there.
 - Differences from the original players are listed in the headers (`stplay.asm`, `rcp.asm`) and in `xm.md`. Read them before you report a bug.

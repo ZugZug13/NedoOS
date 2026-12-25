@@ -139,6 +139,12 @@ idlemusichook
 ;called by the interrupt handler with this page at 0x4000, the kernel's page is at 0
 	ret
 
+jumptopage4000
+;a = page
+;hl = address in this page mapped at 0x4000
+	SETPG4000
+	jp (hl)
+
 startplayer
 	ld hl,startupcode
 	ld de,STARTUP_CODE_ADDR
@@ -1967,7 +1973,7 @@ setactiveplayer
 	xor a
 	ret
 
-gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook+0x4000,drawverticalbar
+gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook+0x4000,drawverticalbar,jumptopage4000
 bomgemoonsettings dw 0
 runplayersetup db 0
 
