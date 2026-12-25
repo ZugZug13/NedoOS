@@ -801,7 +801,7 @@ detectcpuspeed
 	ld ix,computerrow
 	ld a,l
 	cp MIN_CPU_SPEED_FPGA
-	ld hl,computerfpgastr
+	ld hl,computerpentagonstr
 	jr nc,printdevicefound
 	cp MIN_CPU_SPEED_ZXEVO
 	ld hl,computerevostr
@@ -1290,9 +1290,9 @@ detectingcpustr
 rom001200
 	db "Copyright"
 firmwareerrorstr
-	db "firmware problem!\r\nPlease update ZXM-MoonSound firmware to revision 1.01\r\n"
+	db "порты OPL4 не отвечают!\r\nMoonSound: обновите прошивку ZXM-MoonSound до версии 1.01\r\n"
 	db "https://www.dropbox.com/s/1e0b2197emrhzos/zxm_moonsound01_frm0101.zip\r\n"
-	db "Or enable the BomgeMoon option in the player's settings to skip OPL4 port detection.",0
+	db "OPL3 карта, например BomgeMoon: включите OPL3-only Device в настройках плеера.",0
 
 builtininifile
 	incbin "gp.ini"

@@ -52,16 +52,17 @@ mainbegin
 	OS_HIDEFROMPARENT
 	jp startplayer
 
+;must not use anything above SYSTEM_MEMORY_END, vgm.asm unpacks there while the progress is drawn
 drawprogress
 	ld a,(.pos)
 	inc a
 	ret z
 .color=$+1
 	ld de,COLOR_PANEL_DIR
-	call settextcolor
+	OS_SETCOLOR
 .pos=$+1
 	ld de,0x0b08
-	call settextpos
+	OS_SETXY
 .counteraddr=$+1
 	ld hl,0
 	ld a,(hl)
@@ -70,15 +71,24 @@ drawprogress
 	or a
 	jr z,.drawremaining
 	ld b,a
+.donecharloop
+	push bc
 	ld a,178
-	call printrepeatedchar ;keeps c
+	PRCHAR
+	pop bc
+	djnz .donecharloop
 .drawremaining
 	ld a,64
 	sub c
 	ret z
 	ld b,a
+.remainingcharloop
+	push bc
 	ld a,176
-	jp printrepeatedchar
+	PRCHAR
+	pop bc
+	djnz .remainingcharloop
+	ret
 
 drawprogressincremental
 ;out: a = number of ticks until the next draw
@@ -98,12 +108,16 @@ drawprogressincremental
 	ld de,(drawprogress.pos)
 	add e
 	ld e,a
-	call settextpos
+	OS_SETXY
 	ld de,(drawprogress.color)
-	call settextcolor
+	OS_SETCOLOR
 	pop bc
+.charloop
+	push bc
 	ld a,178
-	call printrepeatedchar
+	PRCHAR
+	pop bc
+	djnz .charloop
 	ld a,30
 	ret
 
@@ -114,11 +128,12 @@ drawprogresscallback
 	ld hl,drawprogressincremental
 	ld (.func),hl
 	OS_GETKEY
-	ld (drawerrorwindowhl.loadingkey),a
+	ld (.loadingkey),a
 	sub key_esc
 	cp 1
 	sbc a,a
 	ret
+.loadingkey db 0
 
 idlemusichook
 ;called by the interrupt handler with this page at 0x4000, the kernel's page is at 0
@@ -581,7 +596,7 @@ onhotkeyO
 startplaying
 	call stopplaying
 	xor a
-	ld (drawerrorwindowhl.loadingkey),a
+	ld (drawprogresscallback.loadingkey),a
 	ld ix,(currentpaneladdr)
 	ld a,(ix+PANEL.filecount)
 	or a
@@ -1015,8 +1030,7 @@ drawerrorwindowhl
 ;hl = error string, 0 if there is nothing to print
 	ld (.errorstr),hl
 ;stop if loading was cancelled, drawprogresscallback has already taken esc from the keyboard
-.loadingkey=$+1
-	ld a,0
+	ld a,(drawprogresscallback.loadingkey)
 	cp key_esc
 	jr z,.drawwindow
 ;show the error if esc was pressed to avoid infinitely looping through unplayable files
@@ -1245,22 +1259,6 @@ devicemask=$+1
 	call strcopy_hltode
 	ld hl,filinfo
 	jp printtext_hl
-
-printrepeatedchar
-;a = character
-;b = count, not 0
-;keeps c
-	push bc
-	ld hl,linebuffer
-	ld e,b
-	ld (hl),a
-	inc hl
-	djnz $-2
-	ld b,e
-	ld de,linebuffer
-	call printtext_de
-	pop bc
-	ret
 
 drawwindowline
 ;d = left char

@@ -290,7 +290,7 @@ gsrow
 	CUSTOMUIDRAWEND
 devicewindowtitlestr db "Hardware",0
 computernamestr db "Computer",0
-computerfpgastr db "FPGA",0
+computerpentagonstr db "Pentagon 2.666",0
 computerevostr db "ZX Evolution",0
 computeratmstr db "ATM",0
 devicenotfoundstr db "not found",0
