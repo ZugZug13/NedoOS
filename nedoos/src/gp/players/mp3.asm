@@ -2,7 +2,10 @@
 ; Supports a range of VLSI decoders: VS1001, VS1011, VS1003, VS1033, VS1053
 ; Also SMF and Recomposer (RCP) player for the real-time MIDI mode of VS1003, VS1033 and VS1053
 ; Also WAV player for the DAC of General Sound and NeoGS
-; LLM-generated code: the DMA mode (*dma*), the MIDI part (*mid*) and the WAV part (*wav*) were written by Claude Opus (Anthropic) in Claude Code
+;
+; 2025-09-28: original player: detection of the card and the codec, mp3/ogg/aac streaming, MOD through the GS firmware.
+; getmodtype follows the firmware, https://github.com/psbhlw/gs-firmware/blob/6c783a56147511b43d197e4079e993c2b94b4f12/firmware/src/PLAY.a80#L27
+; 2026-12-24: LLM-generated code: DMA, MIDI/RCP and WAV written, the rest refactored in GP style by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -14,10 +17,10 @@
 BUFADDR = 0x8000
 BUFSIZE = 0x8000
 
-DMABURSTSPERFRAME = 6 ;11 ms on ATM2, the slowest computer: has to end before the next timer interrupt, which would get lost
+DMABURSTSPERFRAME = 6 ;11 ms on ATM2, more would lose timer interrupts
 	assert BUFSIZE%DMABURSTSIZE == 0
-UIPOLLSIZE = 4096 ;when the ports are used, GP gets control at least once per this many bytes. Has to be a power of 2
-	assert BUFSIZE%UIPOLLSIZE == 0
+BYTESBETWEENUIPOLLS = 4096 ;power of 2
+	assert BUFSIZE%BYTESBETWEENUIPOLLS == 0
 
 TITLELENGTH = 64
 MEMORYSTREAMMAXPAGES = 210
@@ -25,20 +28,44 @@ MEMORYSTREAMERRORMASK = 255
 SMFMAXTRACKS = 64
 smftitlebuffer equ titlestr
 smftitlelength equ TITLELENGTH
-MIDVISUALIZERLIMIT = 8 ;events and bars per frame, as in pt3.asm: midsongplay never catches up, so drawing must not make a frame late
-	assert MIDVISUALIZERLIMIT <= 127 ;isvisualizertimeup.left is signed
+MIDBARSPERFRAME = 8 ;events count too. midsongplay never catches up, so drawing must not make a frame late
+	assert MIDBARSPERFRAME <= 127 ;isvisualizertimeup.barsleft is signed
 
-WAVBUFFER = BUFADDR+512 ;the rest of the last chunk is in front of it
+WAVBUFFER = BUFADDR+512 ;unsent bytes are moved in front of it
 WAVREADSIZE = 8192 ;more would leave the card without data for too long
 WAVDMAREADSIZE = 15*1024 ;after every read the bursts have to wait for the next timer interrupt
 WAVHEADERREADSIZE = 1024
 WAVMAXCHUNKS = 64 ;a broken file could have a million of them
-WAVPAGESPERCALL = 16 ;4 KB on the card, then GP gets control
+WAVPAGESPERCALL = 16 ;4 KB on the card
 WAVMAXRATE = 48000
 	assert WAVBUFFER+WAVDMAREADSIZE+512 <= BUFADDR+0x4000 ;the other page has the card tables
 
+GSCMDSTARTPROGRAM = 0x13
+GSCMDUPLOADPROGRAM = 0x14
+GSCMDNOP = 0x1f ;0x1e does nothing either, but the driver for drive N: in the kernel replaces it
+GSCMDLOADMODULE = 0x30
+GSCMDPLAYMODULE = 0x31
+GSCMDGETSONGPOSITION = 0x60
+GSCMDOPENSTREAM = 0xd1
+GSCMDCLOSESTREAM = 0xd2
+GSCMDWARMRESET = 0xf3
+GSCMDCOLDRESET = 0xf4
+GSCMDSTOPMUSICENGINE = 0xf5
+GSRESETFRAMES = 50
+GSMEMORYTESTFRAMES = VSYNC_FREQ*15 ;the test takes up to 10 seconds and runs after GP has detected the card
+MIDIMODESTARTFRAMES = 5 ;not documented, 100 ms were enough in tests
+MP3MINFREEBUFFERPAGES = 6
+CODECMELODICBANK = 0x79
+CODECDRUMBANK = 0x78
+	assert CODECDRUMBANK == CODECMELODICBANK-1
+DMANOANSWERINTEST = '1'
+DMAWRONGDATAINTEST = '2'
+DMANOANSWERINSONG = '3'
+MODSONGLENGTHOFFSET = 950
+MOD15SAMPLESSONGLENGTHOFFSET = 470
+
 	macro WAITGSCOMMAND failaddr
-;waits until NeoGS has taken the command. No writes to memory, so it works while DMA is on
+;must not write to memory, DMA can be on
 ;spoils a, de
 	ld de,0
 .waitloop
@@ -67,9 +94,9 @@ isfilesupported
 ;out: zf=1 if this player can handle the file and the sound hardware is available, zf=0 otherwise
 	call ismidfile
 .disablemid=$+1
-	jr z,.checkmid
+	jr z,selectmidifcodecplaysit
 	call iswavfile
-	jr z,.initwavvars
+	jr z,selectwav
 	ld a,c
 	cp 'o'
 	jp nz,.checkaac
@@ -78,9 +105,9 @@ isfilesupported
 	jp nz,.checkaac
 	ld a,(vsversion)
 	cp SS_VER_VS1053
-	jr z,.initmp3vars
+	jr z,selectmp3
 	cp SS_VER_VS1063
-	jr z,.initmp3vars
+	jr z,selectmp3
 	ret
 .checkaac
 	cp 'a'
@@ -90,11 +117,11 @@ isfilesupported
 	jp nz,.checkmp3mod
 	ld a,(vsversion)
 	cp SS_VER_VS1053
-	jr z,.initmp3vars
+	jr z,selectmp3
 	cp SS_VER_VS1033
-	jr z,.initmp3vars
+	jr z,selectmp3
 	cp SS_VER_VS1063
-	jr z,.initmp3vars
+	jr z,selectmp3
 	ret
 .checkmp3mod
 	cp 'm'
@@ -102,37 +129,37 @@ isfilesupported
 	ld hl,'od'
 	sbc hl,de
 .disablemod=$+1
-	jr z,.initmodvars
+	jr z,selectmod
 	ld hl,'p3'
 	sub hl,de
 	ret nz
-.initmp3vars
+selectmp3
 	ld hl,0
 	ld (CUSTOMUIADDR),hl
 	ld a,FILETYPE_MP3
 	ld (filetype),a
 	ret
-.initmodvars
+selectmod
 	ld hl,modplayerwindowloading
 	ld (CUSTOMUIADDR),hl
 	ld a,FILETYPE_MOD
 	ld (filetype),a
 	ret
-.checkmid
+selectmidifcodecplaysit
 	ld a,(vsversion)
 	cp SS_VER_VS1053
-	jr z,.initmidvars
+	jr z,selectmid
 	cp SS_VER_VS1003
-	jr z,.initmidvars
+	jr z,selectmid
 	cp SS_VER_VS1033
 	ret nz
-.initmidvars
+selectmid
 	ld hl,midiplayerwindowloading
 	ld (CUSTOMUIADDR),hl
 	ld a,FILETYPE_MID
 	ld (filetype),a
 	ret
-.initwavvars
+selectwav
 	ld hl,wavplayerwindowloading
 	ld (CUSTOMUIADDR),hl
 	ld a,FILETYPE_WAV
@@ -162,9 +189,8 @@ cleanupvars
 	jp initprogress
 
 isfilesupportedgsonly
-;specialized function for GeneralSound
 	call iswavfile
-	jr z,isfilesupported.initwavvars
+	jr z,selectwav
 	ld a,c
 	cp 'm'
 	ret nz
@@ -174,8 +200,8 @@ isfilesupportedgsonly
 	ld a,(isfilesupported.disablemod)
 	sub 1
 	sbc a,a
-	ret nz ;disabled
-	jr isfilesupported.initmodvars
+	ret nz
+	jr selectmod
 
 ismodenabled
 ;output: zf=1 if .mod is enabled on this device, zf=0 otherwise
@@ -208,7 +234,7 @@ playerinit
 ;ix = GPSETTINGS
 ;a = player page
 ;out: zf=1 if init is successful, hl=init message
-;the variables overlay the card tables, so nothing may write to them before initcardtables has copied the tables
+;the variables overlay the card tables, finishplayerinit has to copy the tables before any variable is written
 	ld (.settingsaddr),ix
 	ld a,(ix+GPSETTINGS.sharedpages)
 	ld (page8000),a
@@ -219,31 +245,23 @@ playerinit
 	ld hl,(ix+GPSETTINGS.drawcustomui)
 	ld (drawcustomui.callback),hl
 	call visualizerinit
-;detect the device only once, later inits use the result stored in GPSETTINGS
 	ld a,(ix+GPSETTINGS.gsstatus)
 	or a
 	jr nz,.detected
-;	call gssoftreset
-;b==0 if no reply from GS
-;	dec b
-;	inc b
-;	call z,gshardreset
-	call gshardreset
-;b==0 if no reply from GS
+	call hardresetgs
 	ld a,b
 	cp 1
 	ld a,1
 	jr c,.storestatus
-;get chip id
-	ld hl,cardtables+(gscode-0xc000) ;in the player file as loaded
-	ld de,gscode_end-gscode
-	call gsstartcode
+	ld hl,cardtables+(mp3program-0xc000) ;in the player file as loaded
+	ld de,mp3program_end-mp3program
+	call uploadandstartprogram
 	SC CMDGETCHIPID
 	WC
 	WN
 	GD
 	ld (vsversion),a
-	call gscodereset
+	call exitmp3program
 	ld a,2
 .storestatus
 	ld ix,(.settingsaddr)
@@ -278,13 +296,12 @@ playerinit
 	ldir
 	call checkmididevicesettings
 	ld hl,ngsinitokstr
-	jr initcardtables
+	jr finishplayerinit
 .initgsonly
 	ld hl,isfilesupportedgsonly
 	ld (ISFILESUPPORTEDPROCADDR),hl
 	ld hl,gsinitokstr
-initcardtables
-;the last part of playerinit: moves the card tables to their own page, then sets up the variables
+finishplayerinit
 ;ix = GPSETTINGS
 ;hl = init message
 ;out: zf=1 if successful, hl = init message
@@ -324,16 +341,16 @@ musicload
 ;cde = file extension
 ;hl = input file name
 ;out: hl = device mask, zf=1 if the file is ready for playing, zf=0 otherwise
-gsanswers=$+1
+isgsanswering=$+1
 	ld a,1
 	or a
-	jp z,gsfailederror
+	jp z,setgserror
 	push hl
 	ld a,(filetype)
 	cp FILETYPE_MOD
 	jr z,.canread
 	call isonneogsdrive
-	jp z,neogsdriveerror
+	jp z,setneogsdriveerror
 .canread
 	ld a,(filetype)
 	cp FILETYPE_MP3
@@ -360,14 +377,15 @@ pageC000=$+1
 	jp z,loadmod
 	cp FILETYPE_WAV
 	jp z,loadwav
+loadmp3
 	ld a,(filehandle)
 	ld b,a
 	OS_GETFILESIZE
 	ld a,e
 	call setprogressdelta
-	call startstreamcode
+	call startmp3program
 	call selecttransfermode
-	jp nz,gsfailederror.closefile
+	jp nz,closefileandsetgserror
 	ld hl,firstpaddingframedata
 	ld (paddingframedataptr),hl
 	ld hl,0
@@ -377,14 +395,14 @@ pageC000=$+1
 	xor a
 	ret
 
-neogsdriveerror
+setneogsdriveerror
 	pop hl
 	ld hl,neogsdriveerrorui | 0x8000
 	ld (ERRORSTRINGADDR),hl
 	jp cleanupvars
 
 isonneogsdrive
-;the OS reads drive N: with its own code on the NeoGS card, streaming would overwrite this code
+;the OS reads drive N: with its own program on the card, streaming would overwrite it
 ;hl = file name, with the drive if it comes from a playlist
 ;out: zf=1 if the file is on drive N:
 	inc hl
@@ -411,7 +429,7 @@ loadmid
 	SETPGC000
 	call midsongload
 	jr nz,.error
-	call startmidicode
+	call startmidiprogram
 	jr z,.nocard
 	call midprintinfo
 	call midstartvisualizer
@@ -426,19 +444,18 @@ loadmid
 	jp cleanupvars
 .nocard
 	call memorystreamfree
-	jp gsfailederror
+	jp setgserror
 
-startmidicode
-;starts midicode on the card and switches the codec to its MIDI mode
+startmidiprogram
 ;out: zf=0 if successful, zf=1 if NeoGS doesn't answer
-	ld (gsnotanswering.stack),sp
+	ld (gsanswertimeout.callerstack),sp
 	xor a
 	ld (isdmaon),a
 	ld a,(cardtablespage)
 	SETPGC000
-	ld hl,midicode
-	ld de,midicode_end-midicode
-	call gsstartcode
+	ld hl,midiprogram
+	ld de,midiprogram_end-midiprogram
+	call uploadandstartprogram
 	ld a,(vsversion)
 	ld hl,vs1053miditable
 	ld de,vs1053miditablesize
@@ -452,8 +469,7 @@ startmidicode
 	ld de,vs1033miditablesize
 .sendtable
 	call gssendblock
-;the time that the codec needs to start isn't documented, 100 milliseconds were enough in tests
-	ld b,5
+	ld b,MIDIMODESTARTFRAMES
 .waitloop
 	push bc
 	YIELD
@@ -462,15 +478,14 @@ startmidicode
 	or 1
 	ret
 
-midplay
-;one frame
+playmid
 ;out: zf=0 if still playing, zf=1 otherwise
-	ld (gsnotanswering.stack),sp
+	ld (gsanswertimeout.callerstack),sp
 	YIELD
 	ld a,(cardtablespage) ;rcpplayer is there
 	SETPGC000
-	ld a,MIDVISUALIZERLIMIT
-	ld (isvisualizertimeup.left),a
+	ld a,MIDBARSPERFRAME
+	ld (isvisualizertimeup.barsleft),a
 	call midsongplay
 	ret z
 	call midupdateui
@@ -482,10 +497,10 @@ isvisualizertimeup
 ;hl = address of the level of the bar to draw
 ;out: cf=1 if no more bars can be drawn in this frame, otherwise the limit of the bar is cleared for the next notes
 ;keeps bc, de, hl
-.left=$+1 ;bars left, smfchannelevent counts it down too
+.barsleft=$+1 ;smfchannelevent counts it down, too
 	ld a,0
 	dec a
-	ld (.left),a
+	ld (.barsleft),a
 	rla
 	ret c
 	dec hl
@@ -495,7 +510,7 @@ isvisualizertimeup
 
 smfchannelevent
 ;b = status, c = data 1, d = data 2 (3-byte events), e = channel
-	ld hl,isvisualizertimeup.left
+	ld hl,isvisualizertimeup.barsleft
 	dec (hl)
 	ld a,b
 	and 0xf0
@@ -522,7 +537,7 @@ midsendevent
 gssendbyte
 ;a = byte
 ;keeps bc, de, hl
-;if the card doesn't answer, the function that has set gsnotanswering.stack ends with zf=1
+;if the card doesn't answer, the function that has set gsanswertimeout.callerstack ends with zf=1
 	out (GSDAT),a
 	push de
 	ld de,0
@@ -534,7 +549,7 @@ gssendbyte
 	ld a,d
 	or e
 	jr nz,.waitloop
-	jr gsnotanswering
+	jr gsanswertimeout
 .taken
 	pop de
 	ret
@@ -554,10 +569,9 @@ gssendblock
 
 gssendcommand
 ;a = command
-;the same as gssendbyte
+;keeps bc, de, hl
 	out (GSCOM),a
 waitgscommand
-;waits until the card has taken the last command
 	push de
 	ld de,0
 .waitloop
@@ -568,25 +582,25 @@ waitgscommand
 	ld a,d
 	or e
 	jr nz,.waitloop
-	jr gsnotanswering
+	jr gsanswertimeout
 .taken
 	pop de
 	ret
 
-gsnotanswering
-;ends the function that has set .stack
+gsanswertimeout
+;ends the function that has set .callerstack
 ;out: zf=1
-.stack=$+1
+.callerstack=$+1
 	ld sp,0
-	jp gsfailed
+	jp endsongandresetgs
 
 smfdrumchannel
 ;d = 0 for a melodic channel, otherwise a drum channel, e = channel
 	ld a,d
 	or a
-	ld d,0x79 ;the melodic bank of the codec
+	ld d,CODECMELODICBANK
 	jr z,$+3
-	dec d ;the drum bank
+	dec d ;CODECDRUMBANK
 	ld a,0xb0
 	or e
 	ld b,a
@@ -602,7 +616,6 @@ smfsysexbyte
 	ret
 
 loadmod
-;setup loading progress
 	ld (.savedsp),sp
 	ld a,(filehandle)
 	ld b,a
@@ -614,18 +627,15 @@ loadmod
 	add hl,hl
 	rla
 	call setprogressdelta
-;start loading
 	ld hl,BUFSIZE
 	ld de,BUFADDR
 	call readstream_file
 	push hl
-;get pattern count
 	call getmodtype
-	ld a,(BUFADDR+950)
+	ld a,(BUFADDR+MODSONGLENGTHOFFSET)
 	jr z,$+5
-	ld a,(BUFADDR+470)
+	ld a,(BUFADDR+MOD15SAMPLESSONGLENGTHOFFSET)
 	ld (.pattnum),a
-;set title
 	ld hl,titlestr
 	ld de,BUFADDR
 	ld b,TITLELENGTH+1
@@ -643,13 +653,10 @@ loadmod
 	inc hl
 	djnz .filltitleloop
 	ld (hl),0
-;load module
-	SC 0x30
+	SC GSCMDLOADMODULE
 	WC
-;open stream
-	SC 0xD1
+	SC GSCMDOPENSTREAM
 	WC
-;upload file
 	pop bc
 	ld d,0
 .uploadnextchunk
@@ -682,15 +689,12 @@ loadmod
 	or c
 	jr nz,.uploadnextchunk
 	call closestream_file
-;close stream
-	SC 0xD2
+	SC GSCMDCLOSESTREAM
 	WC
-;play module
 	ld a,1
 	out (GSDAT),a
-	SC 0x31
+	SC GSCMDPLAYMODULE
 	WC
-;finalize
 	call initprogress
 .pattnum=$+1
 	ld a,0
@@ -706,7 +710,7 @@ loadmod
 	ld sp,0
 	call closestream_file
 ;cold reset because warm reset hangs randomly if stream is not closed
-	SC 0xf4
+	SC GSCMDCOLDRESET
 	WC
 	jp cleanupvars
 
@@ -719,35 +723,37 @@ musicunload
 	push hl
 	ld a,(filetype)
 	cp FILETYPE_MOD
-	jr z,.unloadmod
+	jr z,unloadmod
 	cp FILETYPE_MID
-	jr z,.unloadmid
+	jr z,unloadmid
 	cp FILETYPE_WAV
-	jr z,.unloadwav
+	jr z,unloadwav
+unloadmp3
 	call closestream_file
-	call gscodereset
-;the starting firmware clears the command bit once more, the next command could get lost: wait until it takes one that does nothing
-;(not 0x1e, the kernel's driver for drive N: replaces it)
-	SC 0x1f
-	ld b,50
-	call wcloop
+	call exitmp3program
+;the firmware clears the command bit again while it starts, a real command could get lost
+	SC GSCMDNOP
+	ld b,GSRESETFRAMES
+	call waitgscommandframes
 	ld a,b
 	or a
 	ret nz
-	jp restartgs ;no reply
-.unloadmid
+	jp resetgsandcheckanswer
+
+unloadmid
 	call memorystreamfree
-	jp restartgs ;resets the codec too, this ends all notes and the MIDI mode
-.unloadwav
+	jp resetgsandcheckanswer ;also ends all notes and the MIDI mode of the codec
+
+unloadwav
 	call closestream_file
-	call gssoftreset ;ends wavcode, without the memory test of a hard reset
+	call warmresetgs ;a hard reset would start the memory test
 	ld a,b
 	or a
 	ret nz
-	jp restartgs
-.unloadmod
-;warm reset
-	SC 0xf3
+	jp resetgsandcheckanswer
+
+unloadmod
+	SC GSCMDWARMRESET
 	WC
 	ret
 
@@ -758,13 +764,14 @@ filetype=$+1
 	cp FILETYPE_MOD
 	jp z,playmod
 	cp FILETYPE_MID
-	jp z,midplay
+	jp z,playmid
 	cp FILETYPE_WAV
 	jp z,playwav
+playmp3
 isdmaon=$+1
 	ld a,0
 	or a
-	jp nz,playdma
+	jp nz,playmp3dma
 bufferreadptr=$+1
 	ld hl,0
 bufferdataleft=$+1
@@ -773,9 +780,9 @@ bufferdataleft=$+1
 	or b
 	jr nz,.checkifcanupload
 .readfilechunk
-	call issongover
+	call ispaddingsent
 	ret z
-	call readdata
+	call fillmp3buffer
 	ld hl,BUFADDR
 	ld bc,BUFSIZE/256 ;b = 0: 256 bytes
 	jr .checkifcanupload
@@ -787,31 +794,31 @@ bufferdataleft=$+1
 	djnz .uploaddataloop
 	dec c
 	ld a,c
-	and UIPOLLSIZE/256-1
-	jr z,returntoui
+	and BYTESBETWEENUIPOLLS/256-1
+	jr z,returntouiwithoutyield
 	rrca
-	jr nc,.uploaddataloop        ;poll GS once per 512 bytes
+	jr nc,.uploaddataloop ;poll GS once per 512 bytes
 .checkifcanupload
 	SC CMDGETFREEBUFFERSPACE
 	WC
 	WN
 	GD
-	cp 6
-	jr nc,.uploaddataloop       ;keep uploading until we have less than 1024 free buffer space
+	cp MP3MINFREEBUFFERPAGES
+	jr nc,.uploaddataloop
 	ld (bufferreadptr),hl
 	ld (bufferdataleft),bc
-endframe
+endplayframe
 	call checkstreaminfo
-	jp c,gsfailed
+	jp c,endsongandresetgs
 	YIELD
 	or 1
 	ret
-returntoui
-;a slow computer may never fill the buffer of NeoGS, but GP has to read the keyboard. No YIELD, there is no time to spare
+returntouiwithoutyield
+;a slow computer may never fill the buffer of NeoGS, but GP has to read the keyboard
 	ld (bufferreadptr),hl
 	ld (bufferdataleft),bc
 	call checkstreaminfo
-	jp c,gsfailed
+	jp c,endsongandresetgs
 	or 1
 	ret
 
@@ -827,29 +834,28 @@ streaminfobyte=$+1
 	or a
 	ret
 
-issongover
-;out: zf=1 if the padding after the end of the file has been sent
+ispaddingsent
+;out: zf=1 if yes
 	ld hl,(paddingframecount)
 	ld de,150
 	sub hl,de
 	sbc a
 	ret
 
-playdma
-;sends at most DMABURSTSPERFRAME bursts per call. It is called right after a timer interrupt, so the bursts, which have the
-;interrupts off, are over before the next one
+playmp3dma
+;called right after a timer interrupt, the bursts keep the interrupts off and have to end before the next one
 .burstsleft=$+1
 	ld a,0
 	or a
 	jr nz,.senddata
-	call issongover
+	call ispaddingsent
 	ret z
-	call readdata
+	call fillmp3buffer
 	ld hl,BUFADDR
 	ld (dmaburst.source),hl
 	ld a,BUFSIZE/DMABURSTSIZE
 	ld (.burstsleft),a
-	jr endframe ;the next interrupt can come any time now
+	jr endplayframe ;the next interrupt can come any time now
 .senddata
 	ld b,DMABURSTSPERFRAME
 .burstloop
@@ -857,55 +863,55 @@ playdma
 	ld a,CMDGETFREEBUFFERSPACE
 	call querygs
 	jr c,.failed
-	cp 6
+	cp MP3MINFREEBUFFERPAGES
 	jr c,.bufferfull
 	call dmaburst
 	jr c,.failed
 	pop bc
 	ld hl,.burstsleft
 	dec (hl)
-	jr z,endframe
+	jr z,endplayframe
 	djnz .burstloop
-	jr endframe
+	jr endplayframe
 .bufferfull
 	pop bc
-	jr endframe
+	jr endplayframe
 .failed
 	pop bc
-gsfailed
-;NeoGS doesn't answer: the song is over, the next one uses the ports
+endsongandresetgs
 ;out: zf=1
 	ld a,(isdmaon)
 	or a
-	ld a,'3'
-	call nz,disabledma
-	call restartgs
+	ld a,DMANOANSWERINSONG
+	call nz,storedmafailure
+	call resetgsandcheckanswer
 	xor a
 	ret
 
-disabledma
-;a = reason: '1' no answer during the test, '2' wrong data during the test, '3' no answer during a song
+storedmafailure
+;a = DMANOANSWERINTEST, DMAWRONGDATAINTEST or DMANOANSWERINSONG
 	add a,NEOGSDMA_FAILED
-	ld hl,(selecttransfermode.setting)
+	ld hl,(selecttransfermode.dmasettingaddr)
 	ld (hl),a
 	ret
 
-restartgs
-;the hard reset switches DMA off, too
+resetgsandcheckanswer
+;switches DMA off, too
 ;out: zf=0 if there is a reply from GS, zf=1 otherwise
-	call gshardreset
+	call hardresetgs
 	ld a,b
-	ld (gsanswers),a
+	ld (isgsanswering),a
 	or a
 	ret
 
-gsfailederror
+setgserror
 	ld hl,gsfailedstr
 	ld (ERRORSTRINGADDR),hl
 	jp cleanupvars
-.closefile
+
+closefileandsetgserror
 	call closestream_file
-	jr gsfailederror
+	jr setgserror
 
 querygs
 ;a = command
@@ -956,8 +962,7 @@ initdma
 	add a,b
 	ld (playwav.burstspercall),a
 	ld hl,(ix+GPSETTINGS.neogsdma)
-	ld (selecttransfermode.setting),hl
-;create the code that sends 256 bytes, it writes to a fixed address in gp.com
+	ld (selecttransfermode.dmasettingaddr),hl
 	ld de,ix
 	ld hl,GPSETTINGS.dmatarget
 	add hl,de
@@ -982,14 +987,14 @@ initdma
 	ret
 
 selecttransfermode
-;sets isdmaon. DMA is tested before the first song that uses it, GP keeps using the ports if the data arrives wrong
+;sets isdmaon
 ;out: zf=1 if NeoGS is ready, zf=0 if it doesn't answer anymore
 	xor a
 	ld (isdmaon),a
-	ld (playdma.burstsleft),a
+	ld (playmp3dma.burstsleft),a
 	ld hl,nodmastr
 	ld (dmastatustext+CUSTOMUIPRINTTEXT.straddr),hl
-.setting=$+1
+.dmasettingaddr=$+1
 	ld hl,0
 	ld a,h
 	or l
@@ -1003,7 +1008,7 @@ selecttransfermode
 	jr z,.usedma
 	call testdma
 	jr nz,.testfailed
-	ld hl,(.setting)
+	ld hl,(.dmasettingaddr)
 	ld (hl),NEOGSDMA_TESTED
 .usedma
 	ld a,1
@@ -1011,12 +1016,12 @@ selecttransfermode
 	ld hl,dmaonstr
 	jr .setstatus
 .testfailed
-	call disabledma
-	call restartgs
+	call storedmafailure
+	call resetgsandcheckanswer
 	jr z,.dead
-	call startstreamcode
+	call startmp3program
 .showfailure
-	ld hl,(.setting)
+	ld hl,(.dmasettingaddr)
 	ld a,(hl)
 	sub NEOGSDMA_FAILED
 	ld (dmafailedstr.reason),a
@@ -1030,8 +1035,7 @@ selecttransfermode
 	ret
 
 testdma
-;sends the beginning of this player and compares the hash
-;out: zf=1 if the data has arrived, otherwise a = reason for disabledma
+;out: zf=1 if the data has arrived, otherwise a = reason for storedmafailure
 	ld hl,PLAYERSTART
 	ld de,BUFADDR
 	ld bc,DMATESTSIZE
@@ -1058,10 +1062,10 @@ testdma
 .hash=$+1
 	ld de,0
 	sub hl,de
-	ld a,'2'
+	ld a,DMAWRONGDATAINTEST
 	ret
 .failed
-	ld a,'1'
+	ld a,DMANOANSWERINTEST
 	or a
 	ret
 
@@ -1106,7 +1110,6 @@ updatestreaminfo
 	cp 255
 	jr z,.decoderidle
 	ld c,a
-;update bitrate
 	and 31
 	add a,a
 	add a,a
@@ -1215,8 +1218,7 @@ mp3modes
 
 playmod
 	YIELD
-;update progress
-	SC 0x60
+	SC GSCMDGETSONGPOSITION
 	WC
 	WN
 	GD
@@ -1231,8 +1233,7 @@ playmod
 	sbc a
 	ret
 
-readdata
-;fills the whole buffer
+fillmp3buffer
 	ld hl,(paddingframecount)
 	ld a,l
 	or h
@@ -1247,9 +1248,8 @@ readdata
 	ld hl,BUFSIZE
 	sub hl,bc
 	jr nz,writepadding
-;update progress
 	ld hl,(filechunkcounter)
-	ld de,BUFSIZE>>8 ;256 bytes chunks
+	ld de,BUFSIZE>>8
 	add hl,de
 	ld (filechunkcounter),hl
 	ld a,h
@@ -1290,17 +1290,17 @@ paddingframedataptr=$+1
 	jr nz,writepadding
 	ret
 
-gshardreset
+hardresetgs
 ;out: b!=0 if got reply from GS, b==0 otherwise
 	ld a,C_GRST
-	out (GSCTR),a               ;hw reset
+	out (GSCTR),a
 	YIELD
 	YIELD
 	YIELD
-gssoftreset
-	SC 0xf3                     ;GS reset
-	ld b,50                     ;max spins
-wcloop
+warmresetgs
+	SC GSCMDWARMRESET
+	ld b,GSRESETFRAMES
+waitgscommandframes
 	push bc
 	YIELD
 	pop bc
@@ -1308,28 +1308,28 @@ wcloop
 	ret z
 	in a,(GSCOM)
 	rrca
-	jr c,wcloop
+	jr c,waitgscommandframes
 	ret
 
-startstreamcode
-;starts gscode on the card. The page of the file buffer is at 0xc000 afterwards
+startmp3program
+;the page of the file buffer is at 0xc000 afterwards
 	ld a,(cardtablespage)
 	SETPGC000
-	ld hl,gscode
-	ld de,gscode_end-gscode
-	call gsstartcode
+	ld hl,mp3program
+	ld de,mp3program_end-mp3program
+	call uploadandstartprogram
 	ld a,(pageC000)
 	SETPGC000
 	ret
 
-gsstartcode
+uploadandstartprogram
 ;hl = program for the card
 ;de = its size
 	push hl
 	ld bc,GSDAT
 	ld hl,GSPROGSTART
 	out (c),e
-	SC 0x14
+	SC GSCMDUPLOADPROGRAM
 	WC
 	out (c),d
 	WD
@@ -1337,7 +1337,6 @@ gsstartcode
 	WD
 	out (c),h
 	WD
-;start upload
 	pop hl
 .uploadloop
 	outi
@@ -1346,21 +1345,18 @@ gsstartcode
 	ld a,d
 	or e
 	jr nz,.uploadloop
-;launch the code
 	ld hl,GSPROGSTART
 	out (c),l
-	SC 0x13
+	SC GSCMDSTARTPROGRAM
 	WC
 	out (c),h
 	WD
-;the code is starting
 	YIELD
 	YIELD
 	YIELD
 	ret
 
 getmodtype
-;https://github.com/psbhlw/gs-firmware/blob/6c783a56147511b43d197e4079e993c2b94b4f12/firmware/src/PLAY.a80#L27
 ;out: zf=0 for SoundTracker 4/15 file, zf=1 otherwise
 	LD A,(BUFADDR+1080)
 	CP "M"
@@ -1388,10 +1384,10 @@ TTY2	LD A,(BUFADDR+1082)
 	CP "H"
 	ret
 
-gscodereset
+exitmp3program
 	SC CMDRESET
-	ld b,50
-	jp wcloop
+	ld b,GSRESETFRAMES
+	jp waitgscommandframes
 
 firstpaddingframedata
 	db 0xFF,0xFB,0x90,0x64,0x00,0x0F,0xF0,0x00,0x00
@@ -1522,17 +1518,17 @@ mp3bitratetext
 	CUSTOMUIPRINTTEXT ,18,15,emptyfieldstr
 	CUSTOMUIDRAWEND
 
-cardtables ;what is only sent to the card
+cardtables
 	DISP 0xc000
-gscode
+mp3program
 	incbin "gscode.bin"
-gscode_end
-midicode
+mp3program_end
+midiprogram
 	incbin "midicode.bin"
-midicode_end
-wavcode
+midiprogram_end
+wavprogram
 	incbin "wavcode.bin"
-wavcode_end
+wavprogram_end
 	include "ngsdec/rtmidi.asm"
 cardtablesfree = $
 	ENT
@@ -1552,7 +1548,7 @@ titlestr
 	ds TITLELENGTH+1
 currentpath
 	ds MAXPATH_sz
-sendpage ;created by initdma
+sendpage ;code, created by initdma
 	ds 256/2*4+3
 wavvars WAVVARS
 smfinfo SMFINFO

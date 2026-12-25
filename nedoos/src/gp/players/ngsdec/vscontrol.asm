@@ -1,5 +1,3 @@
-; Registers of the codec and the clock of NeoGS, for the programs that run on the card (gscode.asm, midicode.asm)
-
 XTALI_FREQ = 14000000 ;14mhz on NGS
 CLOCKF_VS1011 = 0x8000|((XTALI_FREQ+1000)/2000) ;28mhz
 CLOCKF_VS1033 = ((XTALI_FREQ-8000000+2000)/4000)|SC_MULT_03_35X|SC_ADD_03_00X ;49mhz

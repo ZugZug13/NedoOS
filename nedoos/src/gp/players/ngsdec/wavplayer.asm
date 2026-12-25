@@ -4,18 +4,40 @@
 ; ngsdec/wavcode.asm runs on the card and plays 8 bits, so it gets only the high bytes of 16-bit samples. With DMA it gets all data and
 ; plays about 14 bits
 
+	struct WAVCHUNK
+id ds 4
+size ds 4
+	ends
+
+	struct WAVFORMATCHUNK
+header WAVCHUNK
+type ds 2
+channelcount ds 2
+rate ds 4
+bytespersecond ds 4
+framesize ds 2
+bitspersample ds 2
+extrasize ds 2
+validbits ds 2
+channelmask ds 4
+extensibletype ds 2
+	ends
+
+WAVFORMATPCM = 1
+WAVFORMATEXTENSIBLE = 0xfffe
+
 	struct WAVVARS
-position ds 4 ;of the current chunk in the file
+chunkposition ds 4
 filesize ds 4
 rate ds 2
 isstereo ds 1
 is16bit ds 1
 framesize ds 1 ;in the file, 0 = no format chunk yet
 datasize ds 4 ;from the start of the sector that has the first sample
-datanotread ds 4
+unreadbytes ds 4
 progressshift ds 1
-readptr ds 2 ;next data in the buffer
-dataleft ds 2 ;bytes in the buffer
+readptr ds 2
+bytesinbuffer ds 2
 isstarted ds 1
 	ends
 
@@ -25,13 +47,13 @@ loadwav
 	call wavreadheaders
 	ld hl,wavwrongtypestr
 	jr nz,.error
-	call wavselecttransfermode
-	jp nz,gsfailederror.closefile
-	call wavstartcard
+	call selectwavtransfermode
+	jp nz,closefileandsetgserror
+	call startwavprogram
 	jr c,.cancelled
-	jp z,gsfailederror.closefile
+	jp z,closefileandsetgserror
 	call wavinitui
-	call wavreaddata.readnext
+	call readnextwavpart
 	ld hl,DEVICE_NEOGS_MASK
 	ld a,(vsversion)
 	cp SS_VER_VS1103+1
@@ -46,7 +68,6 @@ loadwav
 	jp cleanupvars
 
 wavreadheaders
-;finds the format and the data of the file
 ;out: zf=1 if the file can be played, the next read starts at the sector with the first sample then
 	ld a,(filehandle)
 	ld b,a
@@ -54,8 +75,8 @@ wavreadheaders
 	ld (wavvars.filesize),hl
 	ld (wavvars.filesize+2),de
 	ld hl,0
-	ld (wavvars.position),hl
-	ld (wavvars.position+2),hl
+	ld (wavvars.chunkposition),hl
+	ld (wavvars.chunkposition+2),hl
 	xor a
 	ld (wavvars.framesize),a
 	call wavreadchunkheader
@@ -69,7 +90,7 @@ wavreadheaders
 	call wavcheckid
 	ret nz
 	ld a,12
-	ld (wavvars.position),a
+	ld (wavvars.chunkposition),a
 	ld a,WAVMAXCHUNKS
 .chunkloop
 	ld (.chunksleft),a
@@ -84,9 +105,9 @@ wavreadheaders
 	call wavreadformat
 	ret nz
 .nextchunk
-	ld hl,(ix+4)
-	ld de,(ix+6)
-	ld bc,8+1 ;the next chunk starts at an even address
+	ld hl,(ix+WAVCHUNK.size)
+	ld de,(ix+WAVCHUNK.size+2)
+	ld bc,WAVCHUNK+1 ;the next chunk starts at an even address
 	add hl,bc
 	res 0,l
 	jr nc,.sizeset
@@ -95,12 +116,12 @@ wavreadheaders
 	or e
 	jr z,.unsupported
 .sizeset
-	ld bc,(wavvars.position)
+	ld bc,(wavvars.chunkposition)
 	add hl,bc
-	ld (wavvars.position),hl
-	ld hl,(wavvars.position+2)
+	ld (wavvars.chunkposition),hl
+	ld hl,(wavvars.chunkposition+2)
 	adc hl,de
-	ld (wavvars.position+2),hl
+	ld (wavvars.chunkposition+2),hl
 	jr c,.unsupported
 .chunksleft=$+1
 	ld a,0
@@ -110,12 +131,12 @@ wavreadheaders
 	or 255
 	ret
 .founddata
-	ld hl,(wavvars.position)
-	ld bc,8
+	ld hl,(wavvars.chunkposition)
+	ld bc,WAVCHUNK
 	add hl,bc
-	ld (wavvars.position),hl
+	ld (wavvars.chunkposition),hl
 	jr nc,.positionset
-	ld hl,wavvars.position+2
+	ld hl,wavvars.chunkposition+2
 	inc (hl)
 	jr nz,.positionset
 	inc hl
@@ -123,25 +144,25 @@ wavreadheaders
 .positionset
 ;the size can be wrong if the file was cut or written as a stream, so it is limited to the rest of the file
 	ld hl,(wavvars.filesize)
-	ld de,(wavvars.position)
+	ld de,(wavvars.chunkposition)
 	or a
 	sbc hl,de
 	ex de,hl
 	ld hl,(wavvars.filesize+2)
-	ld bc,(wavvars.position+2)
+	ld bc,(wavvars.chunkposition+2)
 	sbc hl,bc
 	ex de,hl
 	ld a,l
-	sub (ix+4)
+	sub (ix+WAVCHUNK.size)
 	ld a,h
-	sbc a,(ix+5)
+	sbc a,(ix+WAVCHUNK.size+1)
 	ld a,e
-	sbc a,(ix+6)
+	sbc a,(ix+WAVCHUNK.size+2)
 	ld a,d
-	sbc a,(ix+7)
+	sbc a,(ix+WAVCHUNK.size+3)
 	jr c,.datasizeset
-	ld hl,(ix+4)
-	ld de,(ix+6)
+	ld hl,(ix+WAVCHUNK.size)
+	ld de,(ix+WAVCHUNK.size+2)
 .datasizeset
 	ld a,(wavvars.framesize)
 	or a
@@ -164,7 +185,7 @@ wavreadheaders
 	ld hl,0
 	or a
 	sbc hl,bc
-	ld (wavvars.dataleft),hl ;negative, the first read adds the bytes before the first sample too
+	ld (wavvars.bytesinbuffer),hl ;negative, the first read adds the bytes before the first sample too
 	pop hl
 	pop de
 	add hl,bc
@@ -172,8 +193,8 @@ wavreadheaders
 	inc de
 	ld (wavvars.datasize),hl
 	ld (wavvars.datasize+2),de
-	ld (wavvars.datanotread),hl
-	ld (wavvars.datanotread+2),de
+	ld (wavvars.unreadbytes),hl
+	ld (wavvars.unreadbytes+2),de
 	xor a
 	ret
 
@@ -181,30 +202,30 @@ wavreadformat
 ;ix = format chunk
 ;out: zf=1 if it is supported
 ;keeps ix
-	ld a,(ix+5)
-	or (ix+6)
-	or (ix+7)
+	ld a,(ix+WAVCHUNK.size+1)
+	or (ix+WAVCHUNK.size+2)
+	or (ix+WAVCHUNK.size+3)
 	jr nz,.sizeok
-	ld a,(ix+4)
-	cp 16
+	ld a,(ix+WAVCHUNK.size)
+	cp WAVFORMATCHUNK.extrasize-WAVCHUNK
 	jr c,.unsupported
 .sizeok
-	ld hl,(ix+8)
-	ld de,1
+	ld hl,(ix+WAVFORMATCHUNK.type)
+	ld de,WAVFORMATPCM
 	or a
 	sbc hl,de
 	jr z,.ispcm
-	ld de,0xfffe-1 ;WAVE_FORMAT_EXTENSIBLE has the type in another place
+	ld de,WAVFORMATEXTENSIBLE-WAVFORMATPCM
 	or a
 	sbc hl,de
 	ret nz
-	ld hl,(ix+32)
+	ld hl,(ix+WAVFORMATCHUNK.extensibletype)
 	dec hl
 	ld a,h
 	or l
 	ret nz
 .ispcm
-	ld hl,(ix+10)
+	ld hl,(ix+WAVFORMATCHUNK.channelcount)
 	dec hl
 	ld a,h
 	or a
@@ -214,10 +235,10 @@ wavreadformat
 	jr nc,.unsupported
 	ld (wavvars.isstereo),a
 	ld b,a
-	ld a,(ix+14)
-	or (ix+15)
+	ld a,(ix+WAVFORMATCHUNK.rate+2)
+	or (ix+WAVFORMATCHUNK.rate+3)
 	ret nz
-	ld hl,(ix+12)
+	ld hl,(ix+WAVFORMATCHUNK.rate)
 	ld (wavvars.rate),hl
 	ld a,h
 	or l
@@ -225,7 +246,7 @@ wavreadformat
 	ld de,WAVMAXRATE+1
 	sbc hl,de
 	jr nc,.unsupported
-	ld hl,(ix+22)
+	ld hl,(ix+WAVFORMATCHUNK.bitspersample)
 	ld a,l
 	sub 8
 	jr z,.has8bits
@@ -243,7 +264,7 @@ wavreadformat
 	rlca
 	djnz $-1
 	ld (wavvars.framesize),a
-	ld hl,(ix+20)
+	ld hl,(ix+WAVFORMATCHUNK.framesize)
 	cp l
 	ret nz
 	ld a,h
@@ -254,13 +275,13 @@ wavreadformat
 	ret
 
 wavreadchunkheader
-;out: ix = data at wavvars.position, cf=1 if the file ends before the end of a chunk header
-;the position can be wrong in a damaged file. The OS opens files for writing too, so a seek behind the end would enlarge the file
-	ld hl,(wavvars.position)
+;out: ix = data at wavvars.chunkposition, cf=1 if the file ends before the end of a chunk header
+;the OS opens files for writing too, so a seek behind the end would enlarge a damaged file
+	ld hl,(wavvars.chunkposition)
 	ld de,(wavvars.filesize)
 	or a
 	sbc hl,de
-	ld hl,(wavvars.position+2)
+	ld hl,(wavvars.chunkposition+2)
 	ld de,(wavvars.filesize+2)
 	sbc hl,de
 	ccf
@@ -276,15 +297,15 @@ wavreadchunkheader
 	or a
 	sbc hl,de
 	ret c
-	ld de,8
+	ld de,WAVCHUNK
 	sbc hl,de
 	ret
 
 wavseek
 ;reading from the start of a sector is faster
-;out: hl = offset of wavvars.position in the sector
-	ld hl,(wavvars.position)
-	ld de,(wavvars.position+2)
+;out: hl = offset of wavvars.chunkposition in the sector
+	ld hl,(wavvars.chunkposition)
+	ld de,(wavvars.chunkposition+2)
 	push hl
 	ld l,0
 	res 0,h
@@ -313,15 +334,15 @@ wavcheckid
 	djnz .checkloop
 	ret
 
-wavselecttransfermode
-;sets isdmaon. The test needs gscode on the card
+selectwavtransfermode
+;sets isdmaon
 ;out: zf=1 if the card is ready, zf=0 if it doesn't answer anymore
 	xor a
 	ld (isdmaon),a
 	ld a,(vsversion)
 	cp SS_VER_VS1103+1
 	jr nc,.done ;General Sound
-	ld hl,(selecttransfermode.setting)
+	ld hl,(selecttransfermode.dmasettingaddr)
 	ld a,h
 	or l
 	ret z
@@ -331,17 +352,17 @@ wavselecttransfermode
 	cp NEOGSDMA_FAILED
 	jp nc,selecttransfermode ;tested already
 	assert NEOGSDMA_TESTED > NEOGSDMA_FAILED
-	call startstreamcode
+	call startmp3program
 	call selecttransfermode
 	ret nz
-	call gscodereset
+	call exitmp3program
 .done
 	xor a
 	ret
 
-wavstartcard
+startwavprogram
 ;out: zf=0 if successful, cf=1 if ESC was pressed, zf=1 and cf=0 if the card doesn't answer
-	ld (gsnotanswering.stack),sp
+	ld (gsanswertimeout.callerstack),sp
 	ld a,(cardtablespage)
 	SETPGC000
 	ld hl,0
@@ -351,7 +372,7 @@ wavstartcard
 	ld de,0
 	exx
 	call uintdiv32 ;rate*65536/37500
-	ld ix,wavcode+3
+	ld ix,wavprogram+3
 	ld (ix+WAVPARAMS.step),hl
 	ld a,(wavvars.isstereo)
 	ld (ix+WAVPARAMS.isstereo),a
@@ -375,10 +396,9 @@ wavstartcard
 	and c
 	add a,c ;WAVFULL16BIT if DMA
 	ld (ix+WAVPARAMS.is16bit),a
-;The firmware may still be testing its memory after GP has detected the card, that takes up to 10 seconds
-	ld a,0xf3 ;warm start
+	ld a,GSCMDWARMRESET
 	out (GSCOM),a
-	ld bc,VSYNC_FREQ*15
+	ld bc,GSMEMORYTESTFRAMES
 .waitloop
 	push bc
 	YIELD
@@ -393,14 +413,14 @@ wavstartcard
 	ld a,b
 	or c
 	jr nz,.waitloop
-	jp gsnotanswering
+	jp gsanswertimeout
 .isready
-	ld a,0xf5 ;keeps the music engine off, it would write into the program
+	ld a,GSCMDSTOPMUSICENGINE ;it would write into the program
 	call gssendcommand
-	ld hl,wavcode_end-wavcode
+	ld hl,wavprogram_end-wavprogram
 	ld a,l
 	out (GSDAT),a
-	ld a,0x14
+	ld a,GSCMDUPLOADPROGRAM
 	call gssendcommand
 	ld a,h
 	call gssendbyte
@@ -409,13 +429,13 @@ wavstartcard
 	call gssendbyte
 	ld a,h
 	call gssendbyte
-	ld hl,wavcode
-	ld de,wavcode_end-wavcode
+	ld hl,wavprogram
+	ld de,wavprogram_end-wavprogram
 	call gssendblock
 	ld hl,WAVPROGSTART
 	ld a,l
 	out (GSDAT),a
-	ld a,0x13
+	ld a,GSCMDSTARTPROGRAM
 	call gssendcommand
 	ld a,h
 	call gssendbyte
@@ -477,9 +497,8 @@ wavshiftright
 	ret
 
 wavreaddata
-;moves the rest of the data in front of the buffer, then reads the next part of the file
 	ld hl,(wavvars.readptr)
-	ld bc,(wavvars.dataleft)
+	ld bc,(wavvars.bytesinbuffer)
 	ex de,hl
 	ld hl,WAVBUFFER
 	or a
@@ -488,18 +507,18 @@ wavreaddata
 	ex de,hl
 	ld a,b
 	or c
-	jr z,.readnext
+	jr z,readnextwavpart
 	ldir
-.readnext
+readnextwavpart
 	ld de,WAVREADSIZE
 	ld a,(isdmaon)
 	or a
 	jr z,$+5
 	ld de,WAVDMAREADSIZE
-	ld hl,(wavvars.datanotread+2)
+	ld hl,(wavvars.unreadbytes+2)
 	ld a,h
 	or l
-	ld hl,(wavvars.datanotread)
+	ld hl,(wavvars.unreadbytes)
 	jr nz,.sizeset
 	ld a,h
 	or l
@@ -519,36 +538,35 @@ wavreaddata
 	jr z,.readok
 ;read error: the song ends
 	ld hl,0
-	ld (wavvars.dataleft),hl
-	ld (wavvars.datanotread),hl
-	ld (wavvars.datanotread+2),hl
+	ld (wavvars.bytesinbuffer),hl
+	ld (wavvars.unreadbytes),hl
+	ld (wavvars.unreadbytes+2),hl
 	ret
 .readok
-	ld hl,(wavvars.dataleft)
+	ld hl,(wavvars.bytesinbuffer)
 	add hl,bc
-	ld (wavvars.dataleft),hl
-	ld hl,(wavvars.datanotread)
+	ld (wavvars.bytesinbuffer),hl
+	ld hl,(wavvars.unreadbytes)
 	or a
 	sbc hl,bc
-	ld (wavvars.datanotread),hl
-	ld hl,(wavvars.datanotread+2)
+	ld (wavvars.unreadbytes),hl
+	ld hl,(wavvars.unreadbytes+2)
 	ld bc,0
 	sbc hl,bc
-	ld (wavvars.datanotread+2),hl
+	ld (wavvars.unreadbytes+2),hl
 	ld a,h
 	or l
-	ld hl,(wavvars.datanotread)
+	ld hl,(wavvars.unreadbytes)
 	or h
 	or l
 	call z,wavpadlastpage
-;update progress
 	ld hl,(wavvars.datasize)
-	ld de,(wavvars.datanotread)
+	ld de,(wavvars.unreadbytes)
 	or a
 	sbc hl,de
 	ex de,hl
 	ld hl,(wavvars.datasize+2)
-	ld bc,(wavvars.datanotread+2)
+	ld bc,(wavvars.unreadbytes+2)
 	sbc hl,bc
 	ex de,hl
 	ld a,(wavvars.progressshift)
@@ -564,7 +582,7 @@ wavreaddata
 wavpadlastpage
 ;the card takes only complete pages or bursts: repeats the last frame up to the end of it
 	ld hl,(wavvars.readptr)
-	ld bc,(wavvars.dataleft)
+	ld bc,(wavvars.bytesinbuffer)
 	add hl,bc
 	ld de,hl
 	ld a,(wavvars.framesize)
@@ -577,30 +595,29 @@ wavpadlastpage
 	call wavgetpageshift
 	ld b,a
 	ld c,255
-	ld hl,(wavvars.dataleft)
+	ld hl,(wavvars.bytesinbuffer)
 	add hl,bc
 	ld l,0
 	cpl
 	and h
 	ld h,a
-	ld (wavvars.dataleft),hl
+	ld (wavvars.bytesinbuffer),hl
 	ret
 
 playwav
-;sends at most WAVPAGESPERCALL pages
 ;out: zf=0 if still playing, zf=1 otherwise
-	ld (gsnotanswering.stack),sp
+	ld (gsanswertimeout.callerstack),sp
 	call wavgetpagesleft
 	jr nz,.hasdata
 	call wavreaddata
 	ld a,(isdmaon)
 	or a
 	jr z,.hasdata
-	YIELD ;the bursts have to start right after a timer interrupt, see playdma
+	YIELD ;the bursts have to start right after a timer interrupt, see playmp3dma
 .hasdata
 	ld a,WAVCMDGETFREEBUFFERSPACE
 	call querygs
-	jp c,gsfailed
+	jp c,endsongandresetgs
 	ld c,a
 	call wavgetpagesleft
 	jr z,.waitforend
@@ -633,7 +650,7 @@ playwav
 	or a
 	jr z,.bufferfull
 	ld b,a
-	ld hl,wavvars.dataleft+1
+	ld hl,wavvars.bytesinbuffer+1
 	assert DMABURSTSIZE == 2*256
 	add a,a
 	neg
@@ -645,7 +662,7 @@ playwav
 	push bc
 	call dmaburst
 	pop bc
-	jp c,gsfailed
+	jp c,endsongandresetgs
 	djnz .burstloop
 	ld hl,(dmaburst.source)
 	ld (wavvars.readptr),hl
@@ -683,7 +700,7 @@ wavgetpagesleft
 ;keeps bc
 	call wavgetpageshift
 	rrca ;cf=1 if 512 bytes
-	ld a,(wavvars.dataleft+1)
+	ld a,(wavvars.bytesinbuffer+1)
 	jr nc,$+4
 	srl a
 	or a
@@ -735,7 +752,7 @@ wavsendpages
 	ld a,c
 	jr z,$+3
 	add a,a
-	ld hl,wavvars.dataleft+1
+	ld hl,wavvars.bytesinbuffer+1
 	neg
 	add a,(hl)
 	ld (hl),a
