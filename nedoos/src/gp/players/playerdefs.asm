@@ -61,12 +61,12 @@ sharedpages ds 3
 midinitport dw 0 ;gp.com code that selects the MIDI UART chip, call it before sending
 midsendbyte dw 0 ;gp.com code that sends d to the MIDI UART, cycle-counted, kept out of contended memory
 neogsdma dw 0 ;NEOGSDMA_* or the type of the computer: DMA is switched on, but not tested yet
-dmatarget dw 0 ;NeoGS takes DMA data from all writes to 0x0000..0x3fff, so it is written to these two bytes
+tempdw dw 0 ;scratch, below 0x4000 for NeoGS DMA
 	ends
 
 NEOGSDMA_OFF    = '0'
 NEOGSDMA_TESTED = 'T'
-NEOGSDMA_FAILED = 0x40 ;plus the digit of the reason, see storedmafailure in mp3.asm: use the ports until GP is restarted
+NEOGSDMA_FAILED = 0x40 ;plus the digit of the reason, see storedmafailure in ngsdec/dmahost.asm: use the ports until GP is restarted
 	assert NEOGSDMA_FAILED+'0' > NEOGSDMA_TESTED ;selecttransfermode checks for a failure with jr nc
 COMPUTER_ATM2 = 2 ;from OS_GETCONFIG
 
@@ -203,6 +203,22 @@ linechar db 179
 	CUSTOMUISEPARATOR ,7,14,66,196,196,196
 	CUSTOMUIVERTICALLINE ,74,9,5
 	CUSTOMUIDRAWEND
+	endm
+
+	macro INFOWINDOWTEMPLATE songtitle,progresscounter
+;frame, title, progress and time. The player adds its lines 14 and 15 and CUSTOMUIDRAWEND
+	CUSTOMUISETCOLOR ,COLOR_PANEL
+	CUSTOMUIDRAWWINDOW ,6,8,66,7
+	CUSTOMUISETCOLOR
+	CUSTOMUISEPARATOR ,7,17,66,196,196,196
+	CUSTOMUIVERTICALLINE ,74,9,8
+	CUSTOMUISETCOLOR ,15
+	CUSTOMUISEPARATOR ,7,13,64,196,196,196
+	CUSTOMUIPLAYERWINDOWTITLE ,8,8
+	CUSTOMUISONGTITLE ,8,10,songtitle
+	CUSTOMUIPLAYPROGRESS ,8,11,progresscounter
+	CUSTOMUIPLAYTIME ,67,8
+	CUSTOMUISETCOLOR ,COLOR_PANEL_FILE
 	endm
 
 	macro PLAYERWINDOWTEMPLATE songtitle

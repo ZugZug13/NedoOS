@@ -1,9 +1,9 @@
-; General Sound and NeoGS code for WAV files: 8-bit samples from a 32 KB ring buffer to the DAC, resampled to the 37500 Hz of the interrupts
+; GeneralSound code for WAV files: 8-bit samples from a 32 KB ring buffer to the DAC, resampled to the 37500 Hz of the interrupts
 ; with linear interpolation in 4 steps
 ; On NeoGS the data can also come by DMA, then 16-bit samples are played with about 14 bits
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
-; Written for the 12 MHz of the original General Sound, 320 clocks per interrupt. NeoGS runs at 24 MHz, its turbo mode: its CPU is made
+; Written for the 12 MHz of the original GS, 320 clocks per interrupt. NeoGS runs at 24 MHz, its turbo mode: its CPU is made
 ; for 20 MHz, but receiving the data is what limits the sample rate.
 ; The main CPU sends two bytes at a time: the first one to the data port, the second one to the command port. A command without a data
 ; byte is a real command, see WAVCMD*. Every unknown one returns to the firmware, which finds it still pending and executes it.
@@ -808,4 +808,4 @@ filldactable
 config	db 0
 end
 	assert end <= GSSTACKADDR-256
-	savebin "wavcode.bin",begin,end-begin
+	savebin "gswav.bin",begin,end-begin

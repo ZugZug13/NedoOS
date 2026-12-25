@@ -1,7 +1,7 @@
 ; NeoGS code for MIDI files: passes MIDI bytes on to the real-time MIDI mode of the codec (VS1003, VS1033, VS1053)
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
-; mp3.asm sends a table from rtmidi.asm when this code has started, then the MIDI bytes. There are no commands, any command ends it.
+; rtmidi.asm sends a table from patches.asm when this code has started, then the MIDI bytes. There are no commands, any command ends it.
 ; If the codec stops taking data, the queue fills up and the main CPU gets no answer for its next byte, it has the time limit.
 
 	DEVICE ZXSPECTRUM128
@@ -29,7 +29,7 @@ begin   di
 	out (VOL6),a
 	out (VOL7),a
 	out (VOL8),a
-;hw decoder reset, as in gscode.asm
+;hw decoder reset, as in ngsstreamer.asm
 	ld a,%10011100
 	out (SCTRL),a
 	ld d,C_10MHZ
@@ -143,4 +143,4 @@ end
 midiqueue = (end+255)&0xff00                  ;256 bytes, the pointers wrap in their low bytes
 	assert midiqueue+256 <= GSSTACKADDR-256
 	assert ({b FWPROCESS} == 0) || ({b FWBUSY} != 0) ;see gscodedefs.asm
-	savebin "midicode.bin",begin,end-begin
+	savebin "ngsrtmidi.bin",begin,end-begin

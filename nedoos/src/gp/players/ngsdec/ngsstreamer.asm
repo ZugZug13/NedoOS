@@ -1,3 +1,4 @@
+; NeoGS code for mp3, ogg and aac files: passes the data on to the codec, it comes through the ports or by DMA
 ; LLM-generated code: the DMA mode written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
@@ -406,4 +407,4 @@ noper
 end
 	assert end <= GSSTACKADDR-256
 	assert ({b FWPROCESS} == 0) || ({b FWBUSY} != 0) ;see gscodedefs.asm
-	savebin "gscode.bin",begin,end-begin
+	savebin "ngsstreamer.bin",begin,end-begin

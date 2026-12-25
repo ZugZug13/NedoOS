@@ -1,8 +1,18 @@
-; WAV files on General Sound and NeoGS, part of mp3.asm
+; WAV files on GeneralSound, part of mp3.asm
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
-; ngsdec/wavcode.asm runs on the card and plays 8 bits, so it gets only the high bytes of 16-bit samples. With DMA it gets all data and
+; ngsdec/gswav.asm runs on the card and plays 8 bits, so it gets only the high bytes of 16-bit samples. With DMA it gets all data and
 ; plays about 14 bits
+
+WAVBUFFER = BUFADDR+512 ;unsent bytes are moved in front of it
+WAVREADSIZE = 8192 ;more would leave the card without data for too long
+WAVDMAREADSIZE = 15*1024 ;after every read the bursts have to wait for the next timer interrupt
+WAVHEADERREADSIZE = 1024
+WAVMAXCHUNKS = 64 ;a broken file could have a million of them
+WAVPAGESPERCALL = 16 ;4 KB on the card
+WAVMAXRATE = 48000
+	assert WAVBUFFER+WAVDMAREADSIZE+512 <= BUFADDR+0x4000 ;the other page has the card tables
+GSMEMORYTESTFRAMES = VSYNC_FREQ*15 ;the test takes up to 10 seconds and runs after GP has detected the card
 
 	struct WAVCHUNK
 id ds 4
@@ -42,8 +52,12 @@ isstarted ds 1
 	ends
 
 loadwav
-;the file is open
+;de = file name
 ;out: hl = device mask, zf=1 if the file is ready for playing, zf=0 otherwise
+	call isonneogsdrive
+	jp z,setneogsdriveerror
+	call opensongfile
+	jp nz,cleanupvars
 	call wavreadheaders
 	ld hl,wavwrongtypestr
 	jr nz,.error
@@ -66,6 +80,14 @@ loadwav
 .cancelled
 	call closestream_file
 	jp cleanupvars
+
+unloadwav
+	call closestream_file
+	call warmresetgs ;a hard reset would start the memory test
+	ld a,b
+	or a
+	ret nz
+	jp resetgsandcheckanswer
 
 wavreadheaders
 ;out: zf=1 if the file can be played, the next read starts at the sector with the first sample then
@@ -341,7 +363,7 @@ selectwavtransfermode
 	ld (isdmaon),a
 	ld a,(vsversion)
 	cp SS_VER_VS1103+1
-	jr nc,.done ;General Sound
+	jr nc,.done ;GS
 	ld hl,(selecttransfermode.dmasettingaddr)
 	ld a,h
 	or l
@@ -450,26 +472,20 @@ wavinitui
 	or a
 	jr z,$+5
 	ld hl,wav16bitstr
-	ld (mp3codectext+CUSTOMUIPRINTTEXT.straddr),hl
+	ld (wavformattext+CUSTOMUIPRINTTEXT.straddr),hl
 	ld hl,wavstereostr
 	ld a,(wavvars.isstereo)
 	or a
 	jr nz,$+5
 	ld hl,wavmonostr
-	ld (mp3modetext+CUSTOMUIPRINTTEXT.straddr),hl
-	ld hl,wavformatlabelstr
-	ld (mp3codeclabel+CUSTOMUIPRINTTEXT.straddr),hl
-	ld hl,wavratelabelstr
-	ld (mp3bitratelabel+CUSTOMUIPRINTTEXT.straddr),hl
-	ld hl,wavratestr
-	ld (mp3bitratetext+CUSTOMUIPRINTTEXT.straddr),hl
-	ex de,hl
+	ld (wavmodetext+CUSTOMUIPRINTTEXT.straddr),hl
+	ld de,wavratestr
 	ld hl,(wavvars.rate)
 	call hltodecimalstring
 	ld hl,wavhzstr
 	ld bc,4
 	ldir
-	ld hl,mp3playerwindowui
+	ld hl,wavplayerwindowui
 	ld (CUSTOMUIADDR),hl
 ;scale the size to 8 bits for updateprogress
 	ld hl,(wavvars.datasize)
@@ -775,10 +791,24 @@ wavloadingstr db "Loading WAV file...",0
 wavplayerwindowloading
 	PROGRESSIVELOADINGWINDOWTEMPLATE wavloadingstr,musicprogress+1
 wavformatlabelstr db "Format:",0
-wavratelabelstr db "   Rate:",0
+wavratelabelstr db "Rate:",0
 wav8bitstr db "PCM, 8 bits",0
 wav16bitstr db "PCM, 16 bits",0
 wavstereostr db "Stereo",0
 wavmonostr db "Mono",0
 wavhzstr db " Hz",0
 wavratestr ds 5+4
+wavplayerwindowui
+	INFOWINDOWTEMPLATE titlestr,musicprogress+1
+	CUSTOMUIPRINTTEXT ,10,14,wavformatlabelstr
+	CUSTOMUIPRINTTEXT ,45,14,modetextstr
+	CUSTOMUIPRINTTEXT ,12,15,wavratelabelstr
+	CUSTOMUIPRINTTEXT ,43,15,uploadtextstr
+wavformattext
+	CUSTOMUIPRINTTEXT ,18,14,wav8bitstr
+wavmodetext
+	CUSTOMUIPRINTTEXT ,51,14,wavmonostr
+	CUSTOMUIPRINTTEXT ,18,15,wavratestr
+wavdmastatustext
+	CUSTOMUIPRINTTEXT ,51,15,nodmastr
+	CUSTOMUIDRAWEND
