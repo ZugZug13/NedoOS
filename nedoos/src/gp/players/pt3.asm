@@ -24,10 +24,8 @@ AYSPECTRUMBANDS = 24 ;3 per octave, 27 Hz..7 kHz with an AY clock of 1.75 MHz
 AYSPECTRUMSPAREBANDS = 8 ;above the last band, not shown, they take the harmonics so that nothing has to be checked
 	assert AYSPECTRUMBANDS <= VISUALIZERMAXCHANNELS
 
-;All levels must be even: a bar that is held falls by one level and rises again on every update, with a level of 4*n+1 its height
-;would change each time
 AYSPECTRUMNOISESLOPE = 2 ;levels per band
-	assert AYSPECTRUMNOISESLOPE == 2 || AYSPECTRUMNOISESLOPE == 4 ;even, and .noisedownloop has to end at level 0
+	assert AYSPECTRUMNOISESLOPE == 2 || AYSPECTRUMNOISESLOPE == 4 ;.noisedownloop has to end at level 0
 	assert VISUALIZERMAXLEVEL/AYSPECTRUMNOISESLOPE <= 18 ;.noisedownloop doesn't check for the first band, noise is loudest in band 18 or above
 
 	struct AYSPECTRUMBAND
@@ -308,7 +306,10 @@ ayspectrumstart
 	ld a,AYSPECTRUMBANDS
 	ld hl,ayspectrumbands+AYSPECTRUMBAND.level
 	ld de,AYSPECTRUMBAND
-	jp visualizerstart
+	call visualizerstart
+	ld a,1^2
+	ld (visualizerdraw.fallchange),a
+	ret
 
 ayspectrumupdate
 ;calculates the bands from the registers of the AY and sets events for those that are higher than their bars
@@ -355,9 +356,11 @@ ayspectrumupdate
 	inc hl
 	djnz .historyloop
 	ex de,hl
+;average rounded to a multiple of 4: a held bar falls by up to 2 levels and rises again on every update, its height must stay the same
+	add a,8
 	rrca
 	rrca
-	and 0x3e ;sum/4, levels must be even, see AYSPECTRUMNOISESLOPE
+	and 0x3c
 	ld (hl),a
 	ld c,a
 	inc hl

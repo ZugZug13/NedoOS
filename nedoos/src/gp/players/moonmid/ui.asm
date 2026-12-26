@@ -99,7 +99,10 @@ midstartvisualizer
 	ld a,MIDUICHANNELS
 	ld hl,midui.bars+MIDUIBAR.level
 	ld de,MIDUIBAR
-	jp visualizerstart
+	call visualizerstart
+	ld a,1^2
+	ld (visualizerdraw.fallchange),a
+	ret
 
 midmarknote
 ;d = velocity, e = channel

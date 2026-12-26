@@ -21,7 +21,7 @@
 ; Custom playback rates via hardware timers:
 ;   MoonSound, TurboSound-FM, YM2608
 ;
-; 2026-12-25: LLM-generated code: MoonSound check for sample blocks, gunzip in its own page written by Claude Opus (Anthropic) in Claude Code
+; 2026-12-25: LLM-generated code: MoonSound check for sample blocks, gunzip in its own page, visualizer calls written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -65,6 +65,7 @@ isfilesupported
 
 cleanupvars
 ;out: zf=0 so this function can be used as error handler
+	call visualizerstop
 	ld hl,playerwindowloading
 	ld (CUSTOMUIADDR),hl
 	or 255
@@ -96,6 +97,7 @@ playerinit
 	ld (opnastatus),a
 	or a
 	call nz,enableopna
+	call visualizerinit ;after enableopna, both set the handler of the Y8950
 ;hardware detection is done when loading VGM
 	call cleanupvars
 ;move gunzip to its own page
@@ -138,9 +140,6 @@ usemoonsoundtimer
 	or d
 	or e
 	endm
-
-playerredraw
-	ret
 
 musicload
 ;cde = file extension
@@ -284,6 +283,7 @@ donesettingtimer
 .finalizevgminfo
 	ld hl,playerwindowui
 	ld (CUSTOMUIADDR),hl
+	call visualizerstart
 ;start command stream
 dataoffsetlo=$+1
 	ld hl,0
@@ -505,6 +505,7 @@ gunzippage=$+1
 	include "vgm/ssg.asm"
 	include "vgm/opna.asm"
 	include "progress.asm"
+	include "vgm/visualizer.asm"
 
 ondataloaded
 ;output: zf=1 if hardware is found, zf=0 otherwise
@@ -643,6 +644,7 @@ waittimervsync
 
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise
+	call visualizerupdate
 waittimercallback=$+1
 	call 0
 playloop
@@ -1863,10 +1865,28 @@ enableopna
 	set_cmd_handler y8950chip.handler0,cmdY8950_opna
 	ret
 
+enablevisualizercommands
+	set_cmd_handler y8950chip.handler0,cmdYMF262p0_visualizer
+	set_cmd_handler y8950chip.handler1,cmdYMF262p1_visualizer
+	set_cmd_handler ym3526chip.handler0,cmdYMF262p0_visualizer
+	set_cmd_handler ym3526chip.handler1,cmdYMF262p1_visualizer
+	set_cmd_handler ym3812chip.handler0,cmdYMF262p0_visualizer
+	set_cmd_handler ym3812chip.handler1,cmdYMF262p1_visualizer
+	set_cmd_handler ymf262chip.handler0,cmdYMF262p0_visualizer
+	set_cmd_handler ymf262chip.handler1,cmdYMF262p1_visualizer
+	ld a,(opnastatus)
+	or a
+	ret z
+	set_cmd_handler y8950chip.handler0,cmdY8950_opna_visualizer
+	ret
+
 cmdY8950_opna
 ; MSX-AUDIO is an evolutionary design: an OPL1 FM synth combined with the Delta-T engine,
 ; which later became a standard component in chips such as YM2608 and YM2610.
 	memory_stream_read_2 e,d
+y8950write_opna
+;d = register value
+;e = register
 	ld a,e
 	cp 0x20
 	jp nc,opl4writefm1
@@ -2126,6 +2146,7 @@ HEADER_CLOCK_YMF262  = vgmheadercopy+0x5c
 HEADER_CLOCK_YMF278B = vgmheadercopy+0x60
 HEADER_CLOCK_AY8910  = vgmheadercopy+0x74
 
+	assert titlestrend <= visualizerregisters
 	assert vgmheadercopyend <= PLAYEREND ;ensure everything is within the player page
 	assert GzipOutputBuffersEnd <= 0x10000
 	assert GzipWorkBuffersEnd <= 0x3500 ;ensure the buffers and stack are not overlapping

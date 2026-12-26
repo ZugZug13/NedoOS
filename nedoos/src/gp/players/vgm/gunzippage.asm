@@ -1,5 +1,5 @@
 ; Runs in a page of its own at GUNZIP_CODE_ADDR
-; gunzip.asm calls the handlers in the player page through the stubs here
+; gunzip.asm calls the handlers in the player page through the thunks here
 
 gunzipstart
 ;d = player page
@@ -16,23 +16,23 @@ jumptoplayer
 .jumptopage4000=$+1
 	jp 0
 
-readinputbufferstub
+readinputbufferthunk
 	ld hl,GzipReadInputBuffer
 	jr jumptoplayer
 
-writeoutputbufferstub
+writeoutputbufferthunk
 ;hl = size
 	ex de,hl
 	ld hl,GzipWriteOutputBuffer
 	jr jumptoplayer
 
-throwexceptionstub
+throwexceptionthunk
 	ld hl,GzipThrowException
 	jr jumptoplayer
 
-	define GzipReadInputBuffer readinputbufferstub
-	define GzipWriteOutputBuffer writeoutputbufferstub
-	define GzipThrowException throwexceptionstub
-	define GzipExitWithError throwexceptionstub
+	define GzipReadInputBuffer readinputbufferthunk
+	define GzipWriteOutputBuffer writeoutputbufferthunk
+	define GzipThrowException throwexceptionthunk
+	define GzipExitWithError throwexceptionthunk
 	include "common/gunzip.asm"
 GzipOutputBuffersStart

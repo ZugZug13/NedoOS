@@ -146,6 +146,7 @@ a commit of its own.
 - `progress.asm`: `initprogress`, then `setprogressdelta` with the length and `updateprogress` with the position, both a byte.
 - **Only the core draws.** A player never touches the screen pages. It describes its window with `CUSTOMUI*` (templates at the end of `playerdefs.asm`) and
   asks for more through `drawcustomui` and `drawverticalbar`. For bars use `common/barvisualizer.asm`, its header explains how.
+  `vgm.asm` has its own `vgm/visualizer.asm`.
 
 ## Adding things
 
@@ -222,4 +223,6 @@ a player because of that. In your report say what you tested, on which machine a
 - VGZ files are checked by size and by "Vgm " at the start, not by CRC (`GZIPCRC32` is not defined): calculating it took 40% of the loading time.
 - VGM commands are skipped unless `initvgmchip` finds their chip in the header. A new chip needs a `VGMCHIP` record with its handlers and an
   `init_vgm_chip` line in `inithardware`. `cmdtable` keeps the skips, don't put handlers there.
+- The VGM visualizer copies the registers in handlers of its own, `enablevisualizercommands` puts them into the `VGMCHIP` record. It doesn't use the
+  OPL timers, they belong to the song (`opl4settimer`). `VISUALIZERBARSPERSTEP` limits the drawing time instead.
 - Differences from the original players are listed in the headers (`stplay.asm`, `rcp.asm`) and in `xm.md`. Read them before you report a bug.
