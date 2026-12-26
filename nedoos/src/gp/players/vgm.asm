@@ -1874,6 +1874,7 @@ enablevisualizercommands
 	set_cmd_handler ym3812chip.handler1,cmdYMF262p1_visualizer
 	set_cmd_handler ymf262chip.handler0,cmdYMF262p0_visualizer
 	set_cmd_handler ymf262chip.handler1,cmdYMF262p1_visualizer
+	set_cmd_handler ymf278bchip.handler0,cmdYMF278B_visualizer
 	ld a,(opnastatus)
 	or a
 	ret z

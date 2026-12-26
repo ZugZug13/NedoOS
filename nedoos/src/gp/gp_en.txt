@@ -39,9 +39,10 @@ for each channel. For .mid and .rcp files there is a bar for each of the 16
 MIDI channels, it shows how hard the notes are hit (velocity), not the volume
 of the channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc and .stp
 files, the player shows the spectrum of the music, low notes on the left. For
-.vgm files with an OPL/OPL2/OPL3 it shows how loud the notes of the FM channels
-and the drums are. You can turn the bars off with the option Enable Visualizers
-in the player's settings, or with EnableVisualizers=0 in bin\gp\gp.ini
+.vgm files with an OPL/OPL2/OPL3/OPL4 it shows how loud the notes of the FM and
+wave channels and the drums are. You can turn the bars off with the option
+Enable Visualizers in the player's settings, or with EnableVisualizers=0 in
+bin\gp\gp.ini
 
 ZXM-MoonSound firmware
 

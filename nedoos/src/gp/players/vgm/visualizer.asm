@@ -1,4 +1,4 @@
-; Visualizer for the VGM player: a window with a volume bar for each channel of the YMF262 and the older OPL chips
+; Visualizer for the VGM player: volume bars for the channels of the YMF278B, the YMF262 and the older OPL chips
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 
 OPL3WINDOW_X = 14
@@ -8,6 +8,10 @@ OPL3BARS_X = OPL3WINDOW_X+2
 OPL3DRUMBARS_X = OPL3BARS_X+38
 OPL3COLUMNS = 47
 VISUALIZERROWS = 4
+VISUALIZERBARS_Y = VISUALIZERWINDOW_Y+VISUALIZERROWS ;lowest row of the bars
+WAVEWINDOW_Y = 3 ;above the player window, the columns are those of the OPL3 window
+WAVEBARS_Y = WAVEWINDOW_Y+VISUALIZERROWS
+WAVECHANNELS = 24
 OPLWINDOW_X = 22 ;smaller window for a single YM3526, Y8950 or YM3812
 OPLBARS_X = OPLWINDOW_X+2
 	assert OPLBARS_X%2 == 0 ;drawverticalbar needs even columns
@@ -19,16 +23,17 @@ Y8950COLUMNS = OPLCOLUMNS+4
 VISUALIZERLEVELMASK = 0x3f
 VISUALIZERNOTEBIT = 7
 VISUALIZERSTEP = 44100/VSYNC_FREQ ;samples between two steps of the bars
-VISUALIZERBARSPERSTEP = 12 ;a bar that has to wait is drawn in the next steps
+VISUALIZERBARSPERSTEP = 20 ;a bar that has to wait is drawn in the next steps
 
 	struct VISUALIZERBAR
 level db 0 ;level on the screen, VISUALIZERNOTEBIT if a note has started since
 posx db 0
+posy db 0
 volumeaddr dw 0 ;in visualizerregisters
 	ends
-	assert VISUALIZERBAR == 4 ;checkkeyon multiplies by it
+	assert VISUALIZERBAR == 5 ;marknote multiplies by it
 
-visualizerregisters = PLAYEREND-2*256 ;what the song has written to both register banks
+visualizerregisters = PLAYEREND-3*256 ;what the song has written to both FM register banks and to the wave registers
 
 visualizerinit
 ;ix = GPSETTINGS
@@ -52,6 +57,7 @@ visualizerstart
 	a_or_dw HEADER_CLOCK_Y8950
 	a_or_dw HEADER_CLOCK_YM3812
 	a_or_dw HEADER_CLOCK_YMF262
+	a_or_dw HEADER_CLOCK_YMF278B
 	ret z
 .isenabled=$+1
 	ld a,0
@@ -66,6 +72,15 @@ visualizerstart
 	jp resetlevels
 
 initvisualizerlayout
+	xor a
+	a_or_dw HEADER_CLOCK_YMF278B
+	ld a,VISUALIZERBARCOUNT
+	ld (visualizerupdate.barcount),a
+	ld hl,opl4visualizerui
+	ld bc,OPL3DRUMBARS_X*256+OPL3BARS_X
+	jr nz,.haslayout
+	ld a,VISUALIZERBARCOUNT-WAVECHANNELS
+	ld (visualizerupdate.barcount),a
 	ld a,(HEADER_CLOCK_YM3526+3)
 	ld hl,HEADER_CLOCK_Y8950+3
 	or (hl)
@@ -117,8 +132,17 @@ resetlevels
 	djnz .loop
 	ret
 
+cmdYMF278B_visualizer
+	memory_stream_read_3 c,e,d
+	dec c
+	jp m,writefm1_visualizer
+	jr z,writefm2_visualizer
+	call watchwaveregister
+	jp opl4writewavemusiconly
+
 cmdYMF262p0_visualizer
 	memory_stream_read_2 e,d
+writefm1_visualizer
 	ld h,visualizerregisters/256
 	ld b,0
 	call watchoplregister
@@ -126,6 +150,7 @@ cmdYMF262p0_visualizer
 
 cmdYMF262p1_visualizer
 	memory_stream_read_2 e,d
+writefm2_visualizer
 	ld h,visualizerregisters/256+1
 	ld b,9
 	call watchoplregister
@@ -138,6 +163,33 @@ cmdY8950_opna_visualizer
 	call watchoplregister
 	call watchadpcmregister
 	jp y8950write_opna
+
+watchwaveregister
+;d = new register value
+;e = register
+;keeps de
+	ld h,visualizerregisters/256+2
+	ld l,e
+	ld a,e
+	sub 0x68
+	jr c,.volume
+	cp WAVECHANNELS
+	ret nc
+	ld b,a
+	ld a,(hl)
+	cpl
+	and d
+	ld (hl),d
+	ret p ;bit 7 = key on
+	ld a,b
+	add a,(visualizerwavebars-visualizerbars)/VISUALIZERBAR
+	jr marknote
+.volume
+	ld a,d
+	rrca
+	rrca
+	ld (hl),a ;the same format as the total level of the FM channels
+	ret
 
 watchadpcmregister
 ;d = new register value
@@ -197,10 +249,15 @@ checkkeyon
 	and d
 	and 0x20
 	ret z
-	push hl
 	ld a,b
+marknote
+;a = index of the bar
+;keeps de, hl
+	push hl
+	ld b,a
 	add a,a
 	add a,a
+	add a,b
 	add a,visualizerbars%256
 	ld l,a
 	adc a,visualizerbars/256
@@ -275,7 +332,7 @@ visualizerupdate
 .current=$+2
 	ld ix,visualizerbars
 .barsleft=$+1
-	ld b,VISUALIZERBARCOUNT
+	ld b,VISUALIZERBARCOUNT-WAVECHANNELS
 .barloop
 	ld a,(ix+VISUALIZERBAR.level)
 	or a
@@ -314,7 +371,7 @@ visualizerupdate
 	push de
 	push ix
 	ld e,(ix+VISUALIZERBAR.posx)
-	ld d,VISUALIZERWINDOW_Y+VISUALIZERROWS
+	ld d,(ix+VISUALIZERBAR.posy)
 	ld b,1
 .drawverticalbar=$+1
 	call 0
@@ -328,7 +385,8 @@ visualizerupdate
 	add ix,de
 	djnz .barloop
 	ld ix,visualizerbars
-	ld b,VISUALIZERBARCOUNT
+.barcount=$+1
+	ld b,0
 .stop
 	ld (.current),ix
 	ld a,b
@@ -344,9 +402,9 @@ visualizerupdate
 .drawsleft db 0
 
 	macro OPL3BARS column,bank,register
-	VISUALIZERBAR 0,OPL3BARS_X+column+0,visualizerregisters+bank*256+register+0
-	VISUALIZERBAR 0,OPL3BARS_X+column+2,visualizerregisters+bank*256+register+1
-	VISUALIZERBAR 0,OPL3BARS_X+column+4,visualizerregisters+bank*256+register+2
+	VISUALIZERBAR 0,OPL3BARS_X+column+0,VISUALIZERBARS_Y,visualizerregisters+bank*256+register+0
+	VISUALIZERBAR 0,OPL3BARS_X+column+2,VISUALIZERBARS_Y,visualizerregisters+bank*256+register+1
+	VISUALIZERBAR 0,OPL3BARS_X+column+4,VISUALIZERBARS_Y,visualizerregisters+bank*256+register+2
 	endm
 
 visualizerbars
@@ -359,35 +417,65 @@ visualizerbars
 	OPL3BARS 24,1,0x4b
 	OPL3BARS 30,1,0x53
 visualizerdrumbars ;in the order of the bits in register 0xbd: bass drum, snare, tom, cymbal, hi-hat
-	VISUALIZERBAR 0,OPL3DRUMBARS_X+0,visualizerregisters+0x53
-	VISUALIZERBAR 0,OPL3DRUMBARS_X+2,visualizerregisters+0x54
-	VISUALIZERBAR 0,OPL3DRUMBARS_X+4,visualizerregisters+0x52
-	VISUALIZERBAR 0,OPL3DRUMBARS_X+6,visualizerregisters+0x55
-	VISUALIZERBAR 0,OPL3DRUMBARS_X+8,visualizerregisters+0x51
+	VISUALIZERBAR 0,OPL3DRUMBARS_X+0,VISUALIZERBARS_Y,visualizerregisters+0x53
+	VISUALIZERBAR 0,OPL3DRUMBARS_X+2,VISUALIZERBARS_Y,visualizerregisters+0x54
+	VISUALIZERBAR 0,OPL3DRUMBARS_X+4,VISUALIZERBARS_Y,visualizerregisters+0x52
+	VISUALIZERBAR 0,OPL3DRUMBARS_X+6,VISUALIZERBARS_Y,visualizerregisters+0x55
+	VISUALIZERBAR 0,OPL3DRUMBARS_X+8,VISUALIZERBARS_Y,visualizerregisters+0x51
 visualizeradpcmbar
-	VISUALIZERBAR 0,Y8950ADPCMBAR_X,visualizerregisters+0x12
+	VISUALIZERBAR 0,Y8950ADPCMBAR_X,VISUALIZERBARS_Y,visualizerregisters+0x12
+visualizerwavebars ;only the YMF278B has them, so they are the last ones
+.channel=0
+	dup WAVECHANNELS
+	VISUALIZERBAR 0,OPL3BARS_X+.channel*2,WAVEBARS_Y,visualizerregisters+2*256+0x50+.channel
+.channel=.channel+1
+	edup
 VISUALIZERBARCOUNT = ($-visualizerbars)/VISUALIZERBAR
 
 fmgroupstr db "FM",0
 rhythmgroupstr db "RHYTHM",0
 adpcmgroupstr db "ADP",0
+wavegroupstr db "OPL4 WAVE",0
 
-	macro BARCOLORS posx,columns
+	macro BARCOLORS posx,posy,columns
 	CUSTOMUISETCOLOR ,0x4a ;red on blue
-	CUSTOMUISEPARATOR ,posx,VISUALIZERWINDOW_Y+1,columns,' ',' ',' '
+	CUSTOMUISEPARATOR ,posx,posy+1,columns,' ',' ',' '
 	CUSTOMUISETCOLOR ,0x4e ;yellow
-	CUSTOMUISEPARATOR ,posx,VISUALIZERWINDOW_Y+2,columns,' ',' ',' '
+	CUSTOMUISEPARATOR ,posx,posy+2,columns,' ',' ',' '
 	CUSTOMUISETCOLOR ,0x4c ;green
-	CUSTOMUISEPARATOR ,posx,VISUALIZERWINDOW_Y+3,columns,' ',' ',' '
-	CUSTOMUISEPARATOR ,posx,VISUALIZERWINDOW_Y+4,columns,' ',' ',' '
+	CUSTOMUISEPARATOR ,posx,posy+3,columns,' ',' ',' '
+	CUSTOMUISEPARATOR ,posx,posy+4,columns,' ',' ',' '
 	endm
+
+opl4visualizerui ;both windows look as if the player window covered a part of them
+	CUSTOMUISETCOLOR ,COLOR_PANEL
+	CUSTOMUISEPARATOR ,OPL3WINDOW_X,WAVEWINDOW_Y,OPL3COLUMNS+2,205,201,187
+	CUSTOMUIVERTICALLINE ,OPL3WINDOW_X,WAVEWINDOW_Y+1,VISUALIZERROWS,186
+	CUSTOMUIVERTICALLINE ,OPL3WINDOW_X+OPL3COLUMNS+3,WAVEWINDOW_Y+1,VISUALIZERROWS,186
+	CUSTOMUIPRINTTEXT ,OPL3BARS_X+19,WAVEWINDOW_Y,wavegroupstr
+	BARCOLORS OPL3WINDOW_X+1,WAVEWINDOW_Y,OPL3COLUMNS
+	CUSTOMUISETCOLOR
+	CUSTOMUIVERTICALLINE ,OPL3WINDOW_X+OPL3COLUMNS+4,WAVEWINDOW_Y+1,VISUALIZERROWS
+	CUSTOMUISETCOLOR ,COLOR_PANEL
+	CUSTOMUIVERTICALLINE ,OPL3WINDOW_X,VISUALIZERWINDOW_Y+1,VISUALIZERROWS,186
+	CUSTOMUIVERTICALLINE ,OPL3WINDOW_X+OPL3COLUMNS+3,VISUALIZERWINDOW_Y+1,VISUALIZERROWS,186
+	CUSTOMUISEPARATOR ,OPL3WINDOW_X,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,OPL3COLUMNS+2,205,200,188
+	CUSTOMUIPRINTTEXT ,OPL3BARS_X+16,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,fmgroupstr
+	CUSTOMUIPRINTTEXT ,OPL3DRUMBARS_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,rhythmgroupstr
+	BARCOLORS OPL3WINDOW_X+1,VISUALIZERWINDOW_Y,OPL3COLUMNS
+	CUSTOMUISETCOLOR ,15
+	CUSTOMUIVERTICALLINE ,OPL3DRUMBARS_X-2,VISUALIZERWINDOW_Y+1,VISUALIZERROWS
+	CUSTOMUISETCOLOR
+	CUSTOMUISEPARATOR ,OPL3WINDOW_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+2,OPL3COLUMNS+2,196,196,196
+	CUSTOMUIVERTICALLINE ,OPL3WINDOW_X+OPL3COLUMNS+4,VISUALIZERWINDOW_Y+1,VISUALIZERROWS+1
+	CUSTOMUIDRAWEND
 
 opl3visualizerui
 	CUSTOMUISETCOLOR ,COLOR_PANEL
 	CUSTOMUIDRAWWINDOW ,OPL3WINDOW_X,VISUALIZERWINDOW_Y,OPL3COLUMNS+2,VISUALIZERROWS
 	CUSTOMUIPRINTTEXT ,OPL3BARS_X+16,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,fmgroupstr
 	CUSTOMUIPRINTTEXT ,OPL3DRUMBARS_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,rhythmgroupstr
-	BARCOLORS OPL3WINDOW_X+1,OPL3COLUMNS
+	BARCOLORS OPL3WINDOW_X+1,VISUALIZERWINDOW_Y,OPL3COLUMNS
 	CUSTOMUISETCOLOR ,15
 	CUSTOMUIVERTICALLINE ,OPL3DRUMBARS_X-2,VISUALIZERWINDOW_Y+1,VISUALIZERROWS
 	CUSTOMUISETCOLOR
@@ -400,7 +488,7 @@ oplvisualizerui
 	CUSTOMUIDRAWWINDOW ,OPLWINDOW_X,VISUALIZERWINDOW_Y,OPLCOLUMNS+2,VISUALIZERROWS
 	CUSTOMUIPRINTTEXT ,OPLBARS_X+7,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,fmgroupstr
 	CUSTOMUIPRINTTEXT ,OPLDRUMBARS_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,rhythmgroupstr
-	BARCOLORS OPLWINDOW_X+1,OPLCOLUMNS
+	BARCOLORS OPLWINDOW_X+1,VISUALIZERWINDOW_Y,OPLCOLUMNS
 	CUSTOMUISETCOLOR ,15
 	CUSTOMUIVERTICALLINE ,OPLDRUMBARS_X-2,VISUALIZERWINDOW_Y+1,VISUALIZERROWS
 	CUSTOMUISETCOLOR
@@ -414,7 +502,7 @@ y8950visualizerui
 	CUSTOMUIPRINTTEXT ,OPLBARS_X+7,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,fmgroupstr
 	CUSTOMUIPRINTTEXT ,Y8950ADPCMBAR_X-1,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,adpcmgroupstr
 	CUSTOMUIPRINTTEXT ,Y8950DRUMBARS_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,rhythmgroupstr
-	BARCOLORS OPLWINDOW_X+1,Y8950COLUMNS
+	BARCOLORS OPLWINDOW_X+1,VISUALIZERWINDOW_Y,Y8950COLUMNS
 	CUSTOMUISETCOLOR ,15
 	CUSTOMUIVERTICALLINE ,Y8950ADPCMBAR_X-2,VISUALIZERWINDOW_Y+1,VISUALIZERROWS
 	CUSTOMUIVERTICALLINE ,Y8950DRUMBARS_X-2,VISUALIZERWINDOW_Y+1,VISUALIZERROWS
