@@ -201,6 +201,9 @@ musicload
 	dec h
 	jr nz,donesettingtimer
 	ld a,l
+	or a
+	jr nz,$+4
+	ld a,DEFAULT_RECORDING_RATE
 settimerproc=$+1
 	call settimerstub
 	jr nz,donesettingtimer
@@ -2077,9 +2080,9 @@ vgmdatablocksizestr ds 10
 nonestr db "None",0
 kbytestr db "KB",0
 vgmratetextstr db "Recording Rate: "
-vgmratestr ds 10
+vgmratestr ds 11
 hzstr db "Hz",0
-zeroratestr db "Undefined",0
+zeroratestr db "N/A (",'0'+DEFAULT_RECORDING_RATE/10,'0'+DEFAULT_RECORDING_RATE%10,"Hz)",0
 vgmlengthtextstr db "Length: "
 vgmlengthstr ds 12
 
@@ -2136,6 +2139,8 @@ HEADER_SAMPLES_COUNT = vgmheadercopy+0x18
 HEADER_LOOP_OFFSET   = vgmheadercopy+0x1c
 HEADER_LOOP_SAMPLES_COUNT = vgmheadercopy+0x20
 HEADER_RECORDING_RATE= vgmheadercopy+0x24
+DEFAULT_RECORDING_RATE = 60 ;hz, for files that don't have it
+	assert DEFAULT_RECORDING_RATE < 100 ;zeroratestr has two digits
 HEADER_CLOCK_YM2612  = vgmheadercopy+0x2c
 HEADER_CLOCK_YM2151  = vgmheadercopy+0x30
 HEADER_CLOCK_YM2203  = vgmheadercopy+0x44
