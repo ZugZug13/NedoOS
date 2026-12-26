@@ -148,6 +148,8 @@ musicload
 	push hl
 	ld hl,waittimervsync
 	ld (waittimercallback),hl
+	ld hl,checktimervsync
+	ld (checktimercallback),hl
 	ld hl,44100/VSYNC_FREQ
 	ld (waittimerstep),hl
 	ld a,COLOR_PANEL_FILE
@@ -641,16 +643,37 @@ ondataloaded
 	ld (.blockendhi),hl
 	ret
 
+CHORDMINPAUSE = 64 ;samples, shorter waits are between the writes of a chord
+CHORDMAXTIME = 2048 ;samples, no pause until then means that the song plays samples
+	assert !(CHORDMINPAUSE&(CHORDMINPAUSE-1)) && CHORDMAXTIME%256 = 0
+
 waittimervsync
 	YIELD
+	ld a,20 ;visualizer bars that fit into a frame, the interrupt has no timer to check
+	ld (checktimervsync.checksleft),a
 	ret
+
+checktimervsync
+;out: cf=1 if no more bars can be drawn in this tick
+;can only spoil a and bc
+.checksleft=$+1
+	ld a,0
+	sub 1
+	ld (.checksleft),a
+	ret
+
+checktimer
+;out: cf=1 if it is time for the next tick
+;can only spoil a and bc
+checktimercallback=$+1
+	jp 0
 
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise
 	call visualizerupdate
 waittimercallback=$+1
 	call 0
-playloop
+checkendoftick
 waitcounterlo=$+1
 	ld hl,0
 waitcounterhi=$+1
@@ -661,17 +684,27 @@ waittimerstep=$+1
 	ld d,0
 	sbc a,d
 	jr nc,exitplayloop
-;read command
+readcommand
 	memory_stream_read_1 e
 	ld hl,cmdtable
 	add hl,de
 	ld e,(hl)
 	inc h
 	ld d,(hl)
+nextcommandproc=$+1
 	ld hl,playloop
 	push hl
 	ex hl,de
 	jp (hl)
+playloop
+;ticks end only at pauses, this keeps the notes of a chord together
+	ld d,0
+	ld a,(waitcounterlo+1)
+	cp CHORDMAXTIME/256
+	jr c,readcommand
+	ld hl,checkendoftick
+	ld (nextcommandproc),hl
+	jr checkendoftick
 exitplayloop
 	ld (waitcounterlo),hl
 	ld (waitcounterhi),a
@@ -732,10 +765,17 @@ wait735	ld de,735
 waitnn	ld hl,(waitcounterlo)
 	add hl,de
 	ld (waitcounterlo),hl
-	ret nc
+	jr nc,$+6
 	ld hl,waitcounterhi
 	inc (hl)
-	ret
+	ld a,e
+	and -CHORDMINPAUSE
+	or d
+	ret z
+	ld hl,playloop
+	ld (nextcommandproc),hl
+	pop hl
+	jp checkendoftick
 
 wait882	ld de,882
 	jp waitnn

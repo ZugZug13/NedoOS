@@ -213,6 +213,8 @@ opl4settimer
 	call settimerstep
 	ld hl,opl4waittimer
 	ld (waittimercallback),hl
+	ld hl,opl4checktimer
+	ld (checktimercallback),hl
 	pop bc
 	ld c,b
 	ld b,0
@@ -248,3 +250,10 @@ opl4waittimer
 	jr nc,opl4waittimer
 	ld de,0x8004
 	jp opl4writefm1
+
+opl4checktimer
+;out: cf=1 if the timer has fired
+;can only spoil a and bc
+	in a,(MOON_STAT)
+	rla
+	ret

@@ -23,7 +23,6 @@ Y8950COLUMNS = OPLCOLUMNS+4
 VISUALIZERLEVELMASK = 0x3f
 VISUALIZERNOTEBIT = 7
 VISUALIZERSTEP = 44100/VSYNC_FREQ ;samples between two steps of the bars
-VISUALIZERBARSPERSTEP = 20 ;a bar that has to wait is drawn in the next steps
 
 	struct VISUALIZERBAR
 level db 0 ;level on the screen, VISUALIZERNOTEBIT if a note has started since
@@ -308,7 +307,7 @@ playerredraw
 	jp 0
 
 visualizerupdate
-;lowers the bars and draws those that change
+;lowers the bars and draws those that change, a bar that has to wait is drawn in the next steps
 	ld a,(playerredraw.isactive)
 	or a
 	ret z
@@ -327,8 +326,6 @@ visualizerupdate
 	ld a,(hl)
 	xor 1^2 ;bars fall by 1 and 2 levels in turn
 	ld (hl),a
-	ld a,VISUALIZERBARSPERSTEP
-	ld (.drawsleft),a
 .current=$+2
 	ld ix,visualizerbars
 .barsleft=$+1
@@ -364,9 +361,12 @@ visualizerupdate
 	call .gethalfblocks
 	cp c
 	jr z,.drawn
-	ld hl,.drawsleft
-	dec (hl)
-	jp m,.stop
+	ld h,a
+	push bc
+	call checktimer
+	pop bc
+	ld a,h
+	jr c,.stop
 	push bc
 	push de
 	push ix
@@ -399,7 +399,6 @@ visualizerupdate
 	rrca
 	and 15
 	ret
-.drawsleft db 0
 
 	macro OPL3BARS column,bank,register
 	VISUALIZERBAR 0,OPL3BARS_X+column+0,VISUALIZERBARS_Y,visualizerregisters+bank*256+register+0

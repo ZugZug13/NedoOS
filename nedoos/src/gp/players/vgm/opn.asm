@@ -70,6 +70,8 @@ opnsettimer
 	call opnwritefm1
 	ld hl,opnwaittimera
 	ld (waittimercallback),hl
+	ld hl,opnchecktimera
+	ld (checktimercallback),hl
 	xor a
 	ret
 .usetimerb
@@ -86,6 +88,8 @@ opnsettimer
 	call opnwritefm1
 	ld hl,opnwaittimerb
 	ld (waittimercallback),hl
+	ld hl,opnchecktimerb
+	ld (checktimercallback),hl
 	xor a
 	ret
 
@@ -108,3 +112,20 @@ opnwaittimerb
 	jr z,$-4
 	ld de,0x2a27
 	jp opnwritefm1
+
+opnchecktimera
+;out: cf=1 if the timer has fired
+;can only spoil a and bc
+	ld bc,OPN_REG
+	ld a,%11111000
+	out (c),a
+	in a,(c)
+	rra
+	ret
+
+opnchecktimerb
+;out: cf=1 if the timer has fired
+;can only spoil a and bc
+	call opnchecktimera
+	rra
+	ret

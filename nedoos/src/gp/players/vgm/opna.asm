@@ -208,6 +208,8 @@ opnasettimer
 	call settimerstep
 	ld hl,opnawaittimer
 	ld (waittimercallback),hl
+	ld hl,opnachecktimer
+	ld (checktimercallback),hl
 	pop af
 	ld de,0x000f
 	ld hl,0x4240
@@ -261,3 +263,13 @@ opnawaittimer
 	jr z,$-4
 	ld de,0x8010
 	jp opnawritefm2
+
+opnachecktimer
+;out: cf=1 if the timer has fired
+;can only spoil a and bc
+	ld bc,OPNA1_REG
+	in a,(c)
+	and 3
+	ret z
+	scf
+	ret
