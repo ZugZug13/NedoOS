@@ -1931,6 +1931,8 @@ enablevisualizercommands
 	set_cmd_handler ym2203chip.handler1,cmdYM2203dp_tfm_visualizer
 	set_cmd_handler ym2608chip.handler0,cmdYM2608p0_tfm_visualizer
 	set_cmd_handler ym2608chip.handler1,cmdYM2608p1_tfm_visualizer
+	set_cmd_handler ym2612chip.handler0,cmdYM2612p0_tfm_visualizer
+	set_cmd_handler ym2612chip.handler1,cmdYM2612p1_tfm_visualizer
 	ld a,(opnastatus)
 	or a
 	ret z
@@ -1939,6 +1941,8 @@ enablevisualizercommands
 	set_cmd_handler ym2203chip.handler1,cmdYM2203dp_opna_visualizer
 	set_cmd_handler ym2608chip.handler0,cmdYM2608p0_opna_visualizer
 	set_cmd_handler ym2608chip.handler1,cmdYM2608p1_opna_visualizer
+	set_cmd_handler ym2612chip.handler0,cmdYM2612p0_opna_visualizer
+	set_cmd_handler ym2612chip.handler1,cmdYM2612p1_opna_visualizer
 	ret
 
 cmdY8950_opna

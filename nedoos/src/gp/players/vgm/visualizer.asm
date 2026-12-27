@@ -1,4 +1,4 @@
-; Visualizer for the VGM player: volume bars for the channels of the YMF278B, the YMF262, the older OPL chips, the YM2151, the YM2203, the YM2608 and the AY8910
+; Visualizer for the VGM player: volume bars for the channels of the YMF278B, the YMF262, the older OPL chips, the YM2151, the YM2203, the YM2608, the YM2612 and the AY8910
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 
 OPL3WINDOW_X = 14
@@ -38,6 +38,10 @@ DUALOPNBARS_X = DUALOPNWINDOW_X+2
 DUALOPNSSGBARS_X = DUALOPNBARS_X+14
 DUALOPNCHIPCOLUMNS = 28 ;from the first chip to the second
 DUALOPNCOLUMNS = 53
+OPN2WINDOW_X = 14
+OPN2BARS_X = OPN2WINDOW_X+2
+	assert OPN2BARS_X%2 == 0 ;drawverticalbar needs even columns
+OPN2COLUMNS = 47
 AYWINDOW_X = 26
 AYBARS_X = AYWINDOW_X+2
 	assert AYBARS_X%2 == 0 ;drawverticalbar needs even columns
@@ -64,14 +68,14 @@ VISUALIZERSTEP = 44100/VSYNC_FREQ ;samples between two steps of the bars
 level db 0 ;level on the screen, VISUALIZERNOTEBIT if a note has started since
 posx db 0
 posy db 0
-volumeaddr dw 0 ;in visualizerregisters
+volumeaddr dw 0 ;volume in the format of the total level
 	ends
 	assert VISUALIZERBAR == 5 ;marknote multiplies by it
 
 visualizerregisters = PLAYEREND-6*256 ;what the song has written to both FM register banks and to the wave registers of the OPL chips
-opnalevels = visualizerregisters+2*256 ;the YM2608 has no wave registers: volumes for its bars, in the format of the total level of the OPL chips
+opnalevels = visualizerregisters+2*256 ;volumes for the bars of the YM2203, the YM2608, the YM2612 and the AY8910, shares the page with the wave registers because the OPL4 window has none of these bars
 opnakeystates = opnalevels+0x10 ;last value of register 0x28 for each channel
-opnregisters = visualizerregisters+4*256 ;both register banks of the YM2203, the YM2608 and the AY8910, songs use them together with OPL chips
+opnregisters = visualizerregisters+4*256 ;both register banks of the YM2203, the YM2608, the YM2612 and the AY8910, songs use them together with OPL chips
 opmregisters = visualizerregisters+3*256 ;0x20-0x27 and 0x60-0x7f of the YM2151, those of the second chip from 0x80 on
 opmlevels = opmregisters ;volumes for the bars of both chips
 opmkeystates = opmregisters+0x10 ;last value of register 0x08 for each channel
@@ -102,6 +106,7 @@ visualizerstart
 	a_or_dw HEADER_CLOCK_YMF278B
 	a_or_dw HEADER_CLOCK_YM2203
 	a_or_dw HEADER_CLOCK_YM2608
+	a_or_dw HEADER_CLOCK_YM2612
 	a_or_dw HEADER_CLOCK_YM2151
 	a_or_dw HEADER_CLOCK_AY8910
 	ret z
@@ -153,6 +158,13 @@ initvisualizerlayout
 	ld hl,opnavisualizerui
 	ld bc,OPNASSGBARS_X*256+OPNABARS_X
 	ld de,6*256+2
+	jr nz,.hasopnlayout
+	xor a
+	a_or_dw HEADER_CLOCK_YM2612
+	ld a,6
+	ld hl,opn2visualizerui
+	ld c,OPN2BARS_X
+	ld de,24*256+8
 	jr nz,.hasopnlayout
 	xor a
 	a_or_dw HEADER_CLOCK_YM2203
@@ -369,12 +381,14 @@ cmdYM2203dp_opna_visualizer
 	call nc,watchopnregister
 	jp ym2203dpwrite_opna
 
+cmdYM2612p0_tfm_visualizer
 cmdYM2608p0_tfm_visualizer
 	memory_stream_read_2 e,d
 	ld h,opnregisters/256
 	call watchopnregister
 	jp ym2608writep0_tfm
 
+cmdYM2612p1_tfm_visualizer
 cmdYM2608p1_tfm_visualizer
 	memory_stream_read_2 e,d
 	ld h,opnregisters/256+1
@@ -383,6 +397,7 @@ cmdYM2608p1_tfm_visualizer
 	call watchopnvolume
 	jp ym2608writep1_tfm
 
+cmdYM2612p0_opna_visualizer
 cmdYM2608p0_opna_visualizer
 	memory_stream_read_2 e,d
 	ld h,opnregisters/256
@@ -390,6 +405,7 @@ cmdYM2608p0_opna_visualizer
 	call watchopnadrums
 	jp opnawritemusiconlyfm1
 
+cmdYM2612p1_opna_visualizer
 cmdYM2608p1_opna_visualizer
 	memory_stream_read_2 e,d
 	ld h,opnregisters/256+1
@@ -1150,6 +1166,16 @@ opnvisualizerui
 	CUSTOMUISETCOLOR
 	CUSTOMUISEPARATOR ,OPNWINDOW_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+2,OPNCOLUMNS+2,196,196,196
 	CUSTOMUIVERTICALLINE ,OPNWINDOW_X+OPNCOLUMNS+4,VISUALIZERWINDOW_Y+1,VISUALIZERROWS+1
+	CUSTOMUIDRAWEND
+
+opn2visualizerui
+	CUSTOMUISETCOLOR ,COLOR_PANEL
+	CUSTOMUIDRAWWINDOW ,OPN2WINDOW_X,VISUALIZERWINDOW_Y,OPN2COLUMNS+2,VISUALIZERROWS
+	CUSTOMUIPRINTTEXT ,OPN2BARS_X+22,VISUALIZERWINDOW_Y+VISUALIZERROWS+1,fmgroupstr
+	BARCOLORS OPN2WINDOW_X+1,VISUALIZERWINDOW_Y,OPN2COLUMNS
+	CUSTOMUISETCOLOR
+	CUSTOMUISEPARATOR ,OPN2WINDOW_X+1,VISUALIZERWINDOW_Y+VISUALIZERROWS+2,OPN2COLUMNS+2,196,196,196
+	CUSTOMUIVERTICALLINE ,OPN2WINDOW_X+OPN2COLUMNS+4,VISUALIZERWINDOW_Y+1,VISUALIZERROWS+1
 	CUSTOMUIDRAWEND
 
 dualopnvisualizerui
