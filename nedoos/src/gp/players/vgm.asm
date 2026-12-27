@@ -21,7 +21,7 @@
 ; Custom playback rates via hardware timers:
 ;   MoonSound, TurboSound-FM, YM2608
 ;
-; 2026-12-25: LLM-generated code: MoonSound check for sample blocks, gunzip in its own page, visualizer calls written by Claude Opus (Anthropic) in Claude Code
+; LLM-generated code: visualizer written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
