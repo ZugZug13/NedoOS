@@ -820,6 +820,9 @@ cmdYM2203dp_tfm
 cmdYM2612p0_tfm
 cmdYM2608p0_tfm
 	memory_stream_read_2 e,d
+ym2608writep0_tfm
+;e = register
+;d = value
 	ld a,e
 	cp 0x08
 	jp c,opnwritefm1
@@ -850,6 +853,9 @@ cmdYM2608p0_tfm
 cmdYM2612p1_tfm
 cmdYM2608p1_tfm
 	memory_stream_read_2 e,d
+ym2608writep1_tfm
+;e = register
+;d = value
 	ld a,e
 	cp 0x30
 	ret c
@@ -1909,6 +1915,9 @@ enableopna
 	ret
 
 enablevisualizercommands
+	set_cmd_handler ay8910chip.handler0,cmdAY8910_visualizer
+	set_cmd_handler ym2151chip.handler0,cmdYM2151_visualizer
+	set_cmd_handler ym2151chip.handler1,cmdYM2151dp_visualizer
 	set_cmd_handler y8950chip.handler0,cmdYMF262p0_visualizer
 	set_cmd_handler y8950chip.handler1,cmdYMF262p1_visualizer
 	set_cmd_handler ym3526chip.handler0,cmdYMF262p0_visualizer
@@ -1918,10 +1927,18 @@ enablevisualizercommands
 	set_cmd_handler ymf262chip.handler0,cmdYMF262p0_visualizer
 	set_cmd_handler ymf262chip.handler1,cmdYMF262p1_visualizer
 	set_cmd_handler ymf278bchip.handler0,cmdYMF278B_visualizer
+	set_cmd_handler ym2203chip.handler0,cmdYM2203_tfm_visualizer
+	set_cmd_handler ym2203chip.handler1,cmdYM2203dp_tfm_visualizer
+	set_cmd_handler ym2608chip.handler0,cmdYM2608p0_tfm_visualizer
+	set_cmd_handler ym2608chip.handler1,cmdYM2608p1_tfm_visualizer
 	ld a,(opnastatus)
 	or a
 	ret z
 	set_cmd_handler y8950chip.handler0,cmdY8950_opna_visualizer
+	set_cmd_handler ym2203chip.handler0,cmdYM2203_opna_visualizer
+	set_cmd_handler ym2203chip.handler1,cmdYM2203dp_opna_visualizer
+	set_cmd_handler ym2608chip.handler0,cmdYM2608p0_opna_visualizer
+	set_cmd_handler ym2608chip.handler1,cmdYM2608p1_opna_visualizer
 	ret
 
 cmdY8950_opna
@@ -1997,11 +2014,17 @@ y8950loaddatablock_opna
 
 cmdYM2203_opna
 	memory_stream_read_2 e,d
+ym2203write_opna
+;e = register
+;d = value
 	opn_write_music_only opnawritefm1
 	ret
 
 cmdYM2203dp_opna
 	memory_stream_read_2 e,d
+ym2203dpwrite_opna
+;e = register
+;d = value
 	ld a,e
 	cp 0x30
 	jp nc,opnawritefm2

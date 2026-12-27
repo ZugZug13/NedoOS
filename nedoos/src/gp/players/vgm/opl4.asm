@@ -215,8 +215,8 @@ opl4settimer
 	ld (waittimercallback),hl
 	ld hl,opl4checktimer
 	ld (checktimercallback),hl
-	pop bc
-	ld c,b
+	pop af
+	ld c,a
 	ld b,0
 	ld de,81
 	ld hl,0x2102
