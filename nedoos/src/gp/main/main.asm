@@ -1,3 +1,4 @@
+; 2026-12-27: LLM-generated code: the window shown while a folder is scanned written by Claude Opus (Anthropic) in Claude Code
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
@@ -11,8 +12,8 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_PANEL_FILE_COUNT = 128 ;the panel is a window into the paged file list if the folder has more files
-BROWSER_WINDOW_STEP = BROWSER_PANEL_FILE_COUNT/2 ;the window moves by half of the panel
+BROWSER_PANEL_FILE_COUNT = 127 ;the panel is a window into the paged file list if the folder has more files
+BROWSER_WINDOW_STEP = 64 ;the window moves by about half of the panel
 BROWSER_PAGE_FILE_COUNT = 0x4000/FILE_DATA_SIZE
 BROWSER_MAX_FILE_COUNT = 2048
 BROWSER_MAX_PAGES = (BROWSER_MAX_FILE_COUNT+BROWSER_PAGE_FILE_COUNT-1)/BROWSER_PAGE_FILE_COUNT
@@ -1907,7 +1908,7 @@ playerinit_noprint
 ;out: zf=1 if init is successful, hl = init message
 	ld ix,gpsettings
 	call playerinit
-;the moonmod, moonmid and moonxm inits leave their own page at 0xc000
+;some players leave their own page at 0xc000
 	push af
 	call setsharedpages
 	pop af
@@ -2531,7 +2532,21 @@ mergebrowserpages
 	djnz .orderloop
 	ret
 
+SCANNING_WINDOW_X = FILES_WINDOW_X+9 ;inside the browser panel, some callers redraw only this panel
+SCANNING_WINDOW_Y = 10
+SCANNING_WINDOW_ITEM_COUNT = 200 ;items read before the window appears, 255 at most
+
+scanningfolderstr db "Scanning folder...",0
+
+scanningfolderui
+	CUSTOMUISETCOLOR ,COLOR_PANEL
+	CUSTOMUIDRAWWINDOW ,SCANNING_WINDOW_X,SCANNING_WINDOW_Y,20,3
+	CUSTOMUIPRINTTEXT ,SCANNING_WINDOW_X+2,SCANNING_WINDOW_Y+2,scanningfolderstr
+	CUSTOMUIDRAWEND
+
 createfileslist
+	ld a,SCANNING_WINDOW_ITEM_COUNT
+	ld (itemsuntilscanningwindow),a
 	call freebrowserpages
 	ld de,emptystr
 	OS_OPENDIR
@@ -2562,6 +2577,10 @@ createfileslist
 	OS_READDIR
 	or a
 	jp nz,.sortfiles
+	ld hl,itemsuntilscanningwindow
+	dec (hl)
+	ld ix,scanningfolderui
+	call z,drawcustomui
 ;skip '.' folder
 	ld hl,(filinfo+FILINFO_FNAME)
 	ld a,l
@@ -2891,6 +2910,7 @@ inifilebuffer equ browserpanel
 browserfilecount ds 2
 browserfoldercount ds 2 ;drives and folders
 browserwindow ds 1 ;the panel starts at the file browserwindow*BROWSER_WINDOW_STEP
+itemsuntilscanningwindow ds 1
 browserpagecount ds 1 ;0 if the panel holds all files
 browserpages ds BROWSER_MAX_PAGES+1 ;BROWSER_PAGE_FILE_COUNT files per page, +1 for the first page of the merge
 	assert browserpages == browserpagecount+1 ;newbrowserpage and freelastbrowserpage

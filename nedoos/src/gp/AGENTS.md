@@ -104,9 +104,9 @@ What follows from that:
 ## Size limits: players
 
 - **The file must end below `STARTUP_LOADER_ADDR` when it is loaded to `PLAYERSTART`**, because the loader runs there. `main.asm` has an assert for each player.
-- **What stays, code and variables, must fit between `PLAYERSTART` and `PLAYEREND`**, one page. Every player has the assert. `mwm.asm` is nearly full.
+- **What stays, code and variables, must fit between `PLAYERSTART` and `PLAYEREND`**, one page. Every player has the assert.
 - A file bigger than a page continues in both shared pages. `playerinit` has to move that part to pages of its own before it writes any variable that overlays
-  it, and before anything else uses the shared pages. Free the pages in `playerdeinit`. Examples: `moonmid.asm` (one page), `moonxm.asm` (two).
+  it, and before anything else uses the shared pages. Free the pages in `playerdeinit`. Examples: `moonmid.asm` and `mwm.asm` (one page), `moonxm.asm` (two).
 - Variables after `end` aren't in the file and hold garbage at the start. Where they overlay data before `end`, a plain `ds` would write zeros into the
   saved binary: use `label = $`, `equ` or a struct instance, and put `savebin` where the other players have it.
 - `gp.plr` is made of parts (`plrpart1size` and so on), each less than 64 KB. Put a new player into the last one, or start another part.
@@ -186,7 +186,8 @@ The playback path is worth optimizing. Rare cases and cosmetics are not: use the
   register contracts (`;in`, `;out`, `;keeps`) and hardware facts. Don't describe what the next lines do.
 - Labels are lower case without separators (`visualizergetlimit`), constants and structs upper case, inner labels local (`.loop`), directives lower case
   (`define`, not `DEFINE`). Instructions are indented with a tab.
-- Variables inside instructions (`name=$+1`) are normal here.
+- Variables inside instructions (`name=$+1`) are normal here. Don't put any other variables between the code, they go to the variables at the end of the file.
+  Exception: libraries (`common/`, `_sdk`), where putting them elsewhere is a problem for the files that include them.
 - `$+N` and `$-N` only for jumps of up to 8 bytes, labels for everything longer. Check them in the listing.
 - `assert` goes next to the struct or constant it checks, never between instructions. Its comment names the code that relies on it and what to change
   when it fails.

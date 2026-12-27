@@ -1,4 +1,5 @@
 ; MoonBlaster Wave modules player
+; LLM-generated code: visualizer written by Claude Opus (Anthropic) in Claude Code
 
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
@@ -6,9 +7,27 @@
 
 	org PLAYERSTART
 
-begin   PLAYERHEADER playerwindowui
+begin   PLAYERHEADER playerwindowloading
 
-TITLELENGTH = 64
+TITLELENGTH = 50
+WAVEKITNAMELENGTH = 8
+INSTRUMENTSLOTS = 48
+INSTRUMENTMASK = 63 ;keeps wrong numbers in damaged songs inside instrumentsused
+	assert INSTRUMENTSLOTS <= INSTRUMENTMASK
+PATTERNSTEPS = 16
+MBWAVE_CODE_ADDR = 0xc000
+MWMNOTEOFF = 97 ;events of a pattern step, smaller ones are notes
+MWMINSTRUMENT = 98 ;the first of INSTRUMENTSLOTS events
+MWMVOLUME = 146
+MWMSTEREO = 178 ;the first one after the volumes
+MWMENDPATTERN = 24 ;in the command column
+SAMPLESADDR = 0x200300 ;load_mwktones puts the samples of the wavekit there
+
+	struct MWMCHANNEL
+volume ds 1 ;as in the volume register, total level*2
+visualizerlevel ds 1 ;level of the bar and its events, see barvisualizer.asm; right after volume for visualizergetlimit
+	ends
+	assert MWMCHANNEL == 2 ;mwmupdatevisualizer steps with inc ix
 
 isfilesupported
 ;cde = file extension
@@ -22,6 +41,11 @@ isfilesupported
 
 cleanupvars
 ;out: zf=0 so this function can be used as error handler
+	call visualizerstop
+	ld hl,playerwindowloading
+	ld (CUSTOMUIADDR),hl
+	ld hl,SAMPLESADDR/256
+	ld (sample_address+1),hl ;no samples if the song doesn't need a wavekit
 	xor a
 	ld (titlestr),a
 	inc a
@@ -31,21 +55,37 @@ playerinit
 ;ix = GPSETTINGS
 ;a = player page
 ;out: zf=1 if init is successful, hl=init message
+	ld a,(ix+GPSETTINGS.moonsoundstatus)
+	cp 2
+	ld hl,nodevicestr
+	ret nz
+	call visualizerinit
+	push ix
+	OS_NEWPAGE
+	pop ix
+	or a
+	ld hl,outofmemorystr
+	ret nz
+	ld a,e
+	ld (mbwavepage),a
+	SETPGC000
+;move mbwave to its own page
+	ld hl,mbwavecode
+	ld de,MBWAVE_CODE_ADDR
+	ld bc,mbwavecodesize
+	ldir
 	ld a,(ix+GPSETTINGS.sharedpages+0) : ld (songdata_bank1+0),a
 	ld a,(ix+GPSETTINGS.sharedpages+1) : ld (songdata_bank1+1),a
 	ld a,(ix+GPSETTINGS.sharedpages+2) : ld (songdata_bank1+2),a
 	call cleanupvars
-	ld a,(ix+GPSETTINGS.moonsoundstatus)
-	cp 2
+	xor a
 	ld hl,initokstr
-	ret z
-	ld hl,nodevicestr
 	ret
 
 playerdeinit
-	ret
-
-playerredraw
+mbwavepage=$+1
+	ld e,0
+	OS_DELPAGE
 	ret
 
 musicload
@@ -56,6 +96,8 @@ musicload
 ;First try loading wavekit with the same filename as input file.
 ;This allows overriding wavekit specified in MWM header without
 ;having the file edited.
+	ld a,(mbwavepage)
+	SETPGC000
 	ld de,wavekiterrorstr
 	ld (ERRORSTRINGADDR),de
 	ld (filenameaddr),hl
@@ -71,7 +113,14 @@ filenameaddr=$+1
 	pop hl
 	ld (hl),'m'
 	or a
-	jr z,loadmwkdata
+	jr nz,nowavekitoverride
+	ld hl,(filenameaddr)
+	ld c,'/'
+	call findlastchar ;out: de = after last slash or start
+	ex de,hl
+	call setwavekitname
+	jr loadmwkdata
+nowavekitoverride
 ;didn't find wavekit, so now have to load and parse module header
 	ld de,(filenameaddr)
 	call openstream_file
@@ -88,6 +137,8 @@ filenameaddr=$+1
 	ld a,8 ;file type 8 = wave user song
 	call check_header
 	jp nz,cleanupvars
+	ld hl,0x8114
+	call setwavekitname
 ;check if wavekit is needed
 	ld hl,0x8114
 	ld de,mwknone
@@ -141,8 +192,10 @@ loadmwm
 	or a
 	jp nz,cleanupvars
 	call mwmload
-	jp nz,cleanupvars
+	push af
 	call closestream_file
+	pop af
+	jp nz,cleanupvars
 	call start_music
 ;set music length
 	ld a,(xloop)
@@ -162,25 +215,32 @@ noloopinmusic
 	rra
 	adc a,b
 	call setprogressdelta
+	call mwmprintinfo
+	ld hl,mwmchannels
+	ld de,mwmchannels+1
+	ld bc,OPL4MAXWAVECHANNELS*MWMCHANNEL-1
+	ld (hl),0
+	ldir
+	ld a,OPL4MAXWAVECHANNELS
+	ld hl,mwmchannels+MWMCHANNEL.visualizerlevel
+	ld de,MWMCHANNEL
+	call visualizerstart
 ;set title
 	ld hl,0x80dc
 	ld de,titlestr
-	ld bc,50
+	ld bc,TITLELENGTH
 	ldir
-	ld b,TITLELENGTH-50
-	ld a,' '
-.filltitleloop
-	ld (de),a
-	inc de
-	djnz .filltitleloop
 	xor a
 	ld (de),a
 ;init progress vars
 	ld (lastplaypos),a
+	ld (lastplaystep),a
 	ld (loopcounter),a
 	ld hl,0
 	ld (playposacc),hl
 	ld (ERRORSTRINGADDR),hl
+	ld hl,playerwindowui
+	ld (CUSTOMUIADDR),hl
 	ld hl,DEVICE_MOONSOUND_MASK
 	ret
 
@@ -190,6 +250,7 @@ musicunload
 
 musicplay
 ;out: zf=0 if still playing, zf=1 otherwise
+	call visualizerdraw ;uses the time that would be spent waiting for the timer
 	ld a,(play_busy)
 	or a
 	ret z
@@ -197,14 +258,23 @@ musicplay
 	rlca
 	jr nc,$-3
 	call play_int
-;update progress
+	ld a,(play_timercnt)
+	or a
+	call z,mwmupdatevisualizer
+;update progress when the steps start again, play_pos doesn't change if a single position is looped
+	ld a,(play_step)
+lastplaystep=$+1
+	cp 0
+	ld (lastplaystep),a
+	jr nc,playposunchanged
 lastplaypos=$+1
 	ld b,0
 	ld a,(play_pos)
 	ld (lastplaypos),a
 	sub b
-	jr z,playposunchanged
+	jr z,loopwasencountered
 	jr nc,loopwasnotencountered
+loopwasencountered
 	ld hl,xleng
 	add a,(hl)
 	ld hl,xloop
@@ -232,6 +302,63 @@ loopcounter=$+1
 	sbc a,a
 	ret
 
+mwmupdatevisualizer
+;reports the notes and volumes of the step that has just been played, step_buffer keeps it until the next one is unpacked
+;note off isn't reported: the sample fades out, so the bar just goes on falling
+	ld hl,step_buffer
+	ld de,PTW_SIZE
+	ld ix,mwmchannels
+	ld iy,play_table_wav
+	ld b,OPL4MAXWAVECHANNELS
+.channelloop
+	ld a,(hl)
+	inc hl
+	or a
+	jr z,.nextchannel
+	ld c,(1<<VISUALIZEREVENTBIT)|(1<<VISUALIZERNOTEBIT)
+	cp MWMNOTEOFF
+	jr c,.report
+	ld c,1<<VISUALIZEREVENTBIT
+	cp MWMVOLUME
+	jr c,.nextchannel
+	cp MWMSTEREO
+	jr nc,.nextchannel
+.report
+	ld a,(iy+15)
+	ld (ix+MWMCHANNEL.volume),a
+	ld a,(ix+MWMCHANNEL.visualizerlevel)
+	or c
+	ld (ix+MWMCHANNEL.visualizerlevel),a
+.nextchannel
+	add iy,de
+	inc ix
+	inc ix
+	djnz .channelloop
+	ret
+
+visualizergetlimit
+;hl = address of the channel's visualizerlevel
+;out: c = level for its volume, 4 less for every 3 dB, that is 16 in the volume register
+;keeps b, de, hl
+	dec hl
+	ld a,(hl)
+	inc hl
+	rrca
+	rrca
+	and 0x3c
+	sub VISUALIZERMAXLEVEL
+	jr c,$+3
+	xor a
+	neg
+	ld c,a
+	ret
+
+isvisualizertimeup
+;out: cf=1 if the timer has fired
+	in a,(MOON_STAT)
+	rla
+	ret
+
 strcopy_hltode
 	ld a,(hl)
 	ld (de),a
@@ -256,6 +383,163 @@ findlastchar0
 	jr nz,findlastchar0
 	jr findlastchar
 
+setwavekitname
+;hl = file name, ends with a dot or after WAVEKITNAMELENGTH characters
+	ld de,wavekitnamestr
+	ld b,WAVEKITNAMELENGTH
+.copyloop
+	ld a,(hl)
+	cp '.'
+	jr z,.done
+	ld (de),a
+	inc hl
+	inc de
+	djnz .copyloop
+.done
+	xor a
+	ld (de),a
+	ret
+
+mwmcountinstruments
+;out: a = number of instruments that play notes
+;goes through all positions like the replayer, leaves songdata_bank1 at 0x8000
+	ld hl,instrumentsused
+	ld de,instrumentsused+1
+	ld bc,INSTRUMENTMASK
+	ld (hl),0
+	ldir
+	ld hl,xbegwav
+	ld de,channelinstruments
+	ld bc,OPL4MAXWAVECHANNELS
+	ldir
+	ld a,(xleng)
+	inc a
+	ld b,a
+.positionloop
+	push bc
+	call .scanposition
+	ld a,(songdata_bank1)
+	SETPG8000
+	pop bc
+	inc c
+	djnz .positionloop
+	ld hl,instrumentsused+1
+	ld b,INSTRUMENTSLOTS
+	xor a
+.countloop
+	add a,(hl)
+	inc hl
+	djnz .countloop
+	ret
+.scanposition
+;c = position
+	ld hl,(pos_address)
+	ld b,0
+	add hl,bc
+	ld c,(hl)
+	ld hl,(pat_address)
+	add hl,bc
+	add hl,bc
+	ld a,(hl)
+	inc hl
+	ld h,(hl)
+	ld l,a
+;bits 14-15 = number of the page
+	ld a,h
+	rlca
+	rlca
+	and 3
+	ld c,a
+	set 7,h
+	res 6,h
+	ex de,hl
+	ld hl,songdata_bank1
+	add hl,bc
+	ld a,(hl)
+	SETPG8000
+	ex de,hl
+	ld b,PATTERNSTEPS
+.steploop
+;the event of the first channel or 255 for an empty step, 24 bits for the other channels and the command, their events
+	ld a,(hl)
+	inc hl
+	cp 255
+	jr z,.nextstep
+	push bc
+	ld de,hl
+	inc hl
+	inc hl
+	inc hl
+	ld ix,channelinstruments
+	call .processevent
+	ld bc,(OPL4MAXWAVECHANNELS-1)*256+0x80 ;c = bits, a 1 behind the last one
+.channelloop
+	sla c
+	jr nz,.hasbit
+	ld a,(de)
+	inc de
+	rla
+	ld c,a
+.hasbit
+	inc ix
+	jr nc,.nextchannel
+	ld a,(hl)
+	inc hl
+	call .processevent
+.nextchannel
+	djnz .channelloop
+	sla c
+	pop bc
+	jr nc,.nextstep
+	ld a,(hl)
+	inc hl
+	cp MWMENDPATTERN
+	ret z
+.nextstep
+	djnz .steploop
+	ret
+.processevent
+;a = event
+;ix = address of the channel's instrument
+	or a
+	ret z
+	cp MWMNOTEOFF
+	jr c,.note
+	sub MWMINSTRUMENT-1
+	ret z
+	cp INSTRUMENTSLOTS+1
+	ret nc
+	ld (ix),a
+	ret
+.note
+	push hl
+	ld a,(ix)
+	and INSTRUMENTMASK
+	add a,instrumentsused%256
+	ld l,a
+	adc a,instrumentsused/256
+	sub l
+	ld h,a
+	ld (hl),1
+	pop hl
+	ret
+
+mwmprintinfo
+	call mwmcountinstruments
+	ld de,instnumstr
+	call atodecimalstring
+	ld hl,(sample_address+1)
+	ld de,-SAMPLESADDR/256
+	add hl,de
+	srl h
+	rr l
+	srl h
+	rr l
+	ld de,samplesizestr
+	call hltodecimalstring
+	ld hl,kbytestr
+	jp strcopy_hltode
+
 load_file
 	push de
 	push ix
@@ -270,13 +554,18 @@ selbank_FE
 
 	include "../_sdk/file.asm"
 	include "common/opl4.asm"
-	include "mbwave/basic.asm"
+	include "common/barvisualizer.asm"
 	include "progress.asm"
+	include "common/decimal.asm"
 
+visualizerlabelstr
+	db "Channels",0
 initokstr
 	db "OK\r\n",0
 nodevicestr
 	db "no device!\r\n",0
+outofmemorystr
+	db "Out of memory!",0
 mwknone
 	db "NONE    "
 playernamestr
@@ -285,13 +574,48 @@ wavekiterrorstr
 	db "Unable to load wavekit!",0
 moduleerrorstr
 	db "Failed to load the module!",0
-playerwindowui
+trackertextstr
+	db "Tracker: MoonBlaster Wave",0
+wavekittextstr
+	db "Wavekit: "
+wavekitnamestr
+	ds WAVEKITNAMELENGTH+1
+instnumtextstr
+	db "Instruments: "
+instnumstr
+	ds 3
+samplesizetextstr
+	db "Custom samples: "
+samplesizestr
+	ds 7
+kbytestr
+	db "KB",0
+playerwindowloading
 	PROGRESSIVEPLAYERWINDOWTEMPLATE titlestr,musicprogress+1
-end
-
+playerwindowui
+	INFOWINDOWTEMPLATE titlestr,musicprogress+1
+	CUSTOMUIPRINTTEXT ,9,14,trackertextstr
+	CUSTOMUIPRINTTEXT ,9,15,wavekittextstr
+	CUSTOMUIPRINTTEXT ,49,14,instnumtextstr
+	CUSTOMUIPRINTTEXT ,46,15,samplesizetextstr
+	CUSTOMUIDRAWEND
 titlestr
 	ds TITLELENGTH+1
-
-	savebin "mwm.bin",begin,end-begin
+mwmchannels
+	ds OPL4MAXWAVECHANNELS*MWMCHANNEL
+channelinstruments
+	ds OPL4MAXWAVECHANNELS
+instrumentsused
+	ds INSTRUMENTMASK+1
 
 	assert $ <= PLAYEREND ;ensure everything is within the player page
+
+mbwavecode
+	disp MBWAVE_CODE_ADDR
+	include "mbwave/basic.asm"
+	assert $ <= 0x10000
+	ent
+mbwavecodesize=$-mbwavecode
+end
+
+	savebin "mwm.bin",begin,end-begin
