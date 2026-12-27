@@ -61,11 +61,6 @@ visualizerstart
 	ld (visualizerdraw.channelcount),a
 	ld (visualizerdraw.channelsleft),a
 	ld c,a
-	xor a
-	ld (visualizerdraw.fallchange),a
-	inc a
-	ld (visualizerdraw.falllevels),a
-	ld a,c
 ;8, 4 or 2 columns per channel, the last one is a gap; 48 columns at most, so the window stays narrower than the player window
 	ld b,4
 	ld d,0
@@ -160,15 +155,14 @@ playerredraw
 	ret
 
 visualizerdraw
-;lowers the bars by one level, or by 1 and 2 in turn, handles the events and draws the bars that changed
+;lowers the bars by 1 and 2 levels in turn, handles the events and draws the bars that changed
 ;stops when isvisualizertimeup returns cf=1, the next call goes on from there
 .isactive=$+1
 	ld a,0
 	or a
 	ret z
 	ld a,(.falllevels)
-.fallchange=$+1
-	xor 0 ;1^2 = the bars fall by 1 and 2 levels in turn, set it after visualizerstart
+	xor 1^2
 	ld (.falllevels),a
 	ld (.heightlevels),a
 .address=$+1
@@ -308,6 +302,5 @@ visualizerdraw
 	ret
 .isactive
 .isvisible db 0
-.fallchange db 0
 
 	endif

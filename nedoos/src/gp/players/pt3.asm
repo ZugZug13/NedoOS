@@ -306,10 +306,7 @@ ayspectrumstart
 	ld a,AYSPECTRUMBANDS
 	ld hl,ayspectrumbands+AYSPECTRUMBAND.level
 	ld de,AYSPECTRUMBAND
-	call visualizerstart
-	ld a,1^2
-	ld (visualizerdraw.fallchange),a
-	ret
+	jp visualizerstart
 
 ayspectrumupdate
 ;calculates the bands from the registers of the AY and sets events for those that are higher than their bars
