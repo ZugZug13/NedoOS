@@ -1011,7 +1011,13 @@ controlloop_nokey
        if PRSTDIO
         call yieldgetkeyloop_rtc        ; Частично перенесена из stdio.asm чтобы вклинить в нее обновление часов
        else
-        YIELDGETKEYLOOP
+controlloop_waitkey
+        YIELDGETKEY
+        jr nz,controlloop_waitkeyq
+        call terminalprogramquit
+        jr z,controlloop_waitkey
+        ld a,key_redraw
+controlloop_waitkeyq
        endif
 
          or a
@@ -1476,6 +1482,10 @@ loadandrun_waitpid
 	;call nv_copyscreen1to0
         ;ld e,-1
         ;OS_SETGFX ;disable gfx, give focus ;before RUNAPP!!! (если убрать, то не получится ходить кнопками в view/play)
+terminalprogramstarts=$+1
+        ld a,0
+        or a
+        call nz,givescreentoterminal
        endif
        if PRSTDIO ;1==1
         ld ix,leftpanel
@@ -1532,12 +1542,24 @@ execcmd_error
         ;OS_SETGFX ;take focus (can be random after closing cmd)
 	;call nv_copyscreen0to1
 	;YIELDGETKEY ;key refresh
+        ld hl,terminalprogramstarts
         jr nz,loadandrun_failed
+        ld a,(hl)
+        ld (hl),0
+        or a
+        jr z,loadandrun_keepsscreen
+        ld a,e
+        ld (terminalprogram),a
+loadandrun_keepsscreen
         xor a
         ld (cmdbuf),a
         ld (curcmdscroll),a
         jp editcmd_readprompt_setendcmdx ;nothing is read or printed while the program starts, key_redraw does it
 loadandrun_failed
+        ld a,(hl)
+        ld (hl),0
+        or a
+        call nz,takescreenfromterminal
        endif
         xor a
         ld (cmdbuf),a
@@ -1864,6 +1886,36 @@ loadandrun_noparams
         xor a
         ret ;z
 
+       if PRSTDIO==0
+givescreentoterminal
+        call nv_copyscreen1to0 ;the picture of the terminal, nv keeps it in the second screen
+        ld e,-1
+        OS_SETGFX ;the screen goes to the program that had it before nv: the terminal
+        ret
+
+takescreenfromterminal
+        ld e,6 ;textmode
+        OS_SETGFX
+        jp nv_copyscreen0to1
+
+terminalprogramquit
+;called every frame without a key
+;out: nz=the program that had the screen of the terminal is gone, nv has the screen again
+terminalprogram=$+1
+        ld a,0 ;id, 0=none
+        or a
+        ret z
+        ld e,a
+        OS_GETAPPMAINPAGES ;a=0: the program is still there
+        or a
+        ret z
+        xor a
+        ld (terminalprogram),a
+        call takescreenfromterminal
+        or 1
+        ret
+       endif
+
 editcmd_1
         call ifcmdnonempty_typedigit
 editcmd_F1
@@ -1993,6 +2045,9 @@ editcmd_F4
        if PRSTDIO
         ld hl,editcmd_reprintall_noreaddir
         push hl
+       else
+        ld a,1
+        ld (terminalprogramstarts),a
        endif
 
         ld hl,texted_filename
