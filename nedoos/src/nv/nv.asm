@@ -1532,6 +1532,12 @@ execcmd_error
         ;OS_SETGFX ;take focus (can be random after closing cmd)
 	;call nv_copyscreen0to1
 	;YIELDGETKEY ;key refresh
+        jr nz,loadandrun_failed
+        xor a
+        ld (cmdbuf),a
+        ld (curcmdscroll),a
+        jp editcmd_readprompt_setendcmdx ;nothing is read or printed while the program starts, key_redraw does it
+loadandrun_failed
        endif
         xor a
         ld (cmdbuf),a
@@ -1984,8 +1990,10 @@ editcmd_F4
 	and FATTRIB_DIR;#10
         ret nz
 
+       if PRSTDIO
         ld hl,editcmd_reprintall_noreaddir
         push hl
+       endif
 
         ld hl,texted_filename
 runprog_hl_withcurfile
