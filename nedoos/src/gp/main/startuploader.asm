@@ -1,7 +1,6 @@
 ; One-time player loading at the end of startup, not retained after startup is complete.
 ; It runs at STARTUP_LOADER_ADDR in the shared page at 0xc000, because the players are read to 0x4000
 ; and the biggest ones overwrite the startup code at 0x8000.
-; 2026-12-27: LLM-generated code: the --autoexec branch of showfirstscreen written by Claude Fable (Anthropic) in Claude Code
 
 loadplayers
 ;out: zf=1 if success, zf=0 and hl=error message if failed

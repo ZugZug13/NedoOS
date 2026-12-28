@@ -1,5 +1,3 @@
-; 2026-12-27: LLM-generated code: the window shown while a folder is scanned written by Claude Opus (Anthropic) in Claude Code
-; 2026-12-27: LLM-generated code: the calls of backdrop.asm written by Claude Fable (Anthropic) in Claude Code
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"

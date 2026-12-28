@@ -1,5 +1,4 @@
 ; One-time initialization code, not retained after startup is complete.
-; 2026-12-27: LLM-generated code: cutautoexecswitch, savescreenandhide, sendstarterscreen, gpcolor, closeststandardcolor and how the command line is passed on written by Claude Fable (Anthropic) in Claude Code
 
 	include "common/opl4.asm"
 	include "common/opn.asm"
