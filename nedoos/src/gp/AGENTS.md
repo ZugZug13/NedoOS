@@ -111,7 +111,7 @@ What follows from that:
   takes the screen, waits one `YIELD`, shows the second screen with `OS_SETSCREEN`, draws the first one and goes back to it.
 - That switch is clean only if GP runs first after the frame interrupt. So a starting `gp.com` whose commander has another palette than GP
   doesn't hide from it (`savescreenandhide`): the commander sleeps, and its redrawing can't delay GP. The `gp.com` waits until GP has
-  cleared `backdropimageisnew`, at most `PICTURE_WAIT_FRAMES`, and quits with the result -1. A cold start hides after the search for a
+  cleared `backdropimageisnew`, at most `PICTURE_WAIT_FRAMES`, and quits. A cold start hides after the search for a
   running GP (`hidefromparent`). With GP's own palette it hides early as before.
 - `gp --autoexec` (`cutautoexecswitch`): the startup runs with the screen as always, so the user sees the step at which a device hangs.
   Then `showfirstscreen` gives the screen back and only then hides from the parent: a .bat goes on when GP is ready. No device window.

@@ -1314,7 +1314,6 @@ hidefromparent
 	ld a,(showfirstscreen.startedbyautoexec)
 	or a
 	ret nz
-	ld hl,-1 ;result for the parent: nv in the terminal doesn't scroll the screen then
 	OS_HIDEFROMPARENT
 	ret
 
@@ -1380,7 +1379,6 @@ quitifanotherinstanceisrunning
 	jr nz,.waitforpictureloop
 .quit
 	endif
-	ld hl,-1 ;result for the parent if savescreenandhide didn't hide
 	QUIT
 
 	ifdef DIRECT_PRINTING
