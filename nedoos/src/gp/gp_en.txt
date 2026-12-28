@@ -44,6 +44,19 @@ it shows how loud the notes of the FM, SSG and wave channels and the drums are.
 You can turn the bars off with the option Enable Visualizers in the player's
 settings, or with EnableVisualizers=0 in bin\gp\gp.ini
 
+If the player is already running and you start it again with a song, for
+example with Enter on the file in a commander, it keeps the commander's screen
+and shows only its window over it, with its keys in the bottom line. When
+nothing plays any more (the songs are
+over or you have pressed Esc), the commander gets the screen back. After that
+RShift+Enter doesn't switch to the player: start gp without a file to get its
+own screen with the file browser and the playlist.
+
+To start the player from autoexec.bat without leaving it in front, use the
+line gp --autoexec. The player starts with its screen as usual, so you can see
+every step, then it gives the screen back and stays in background. The next
+commands of the file run when the player is ready. Type gp to see the player.
+
 ZXM-MoonSound firmware
 
 Unfortunately, the firmware 1.0 is incompatible with ZX-Evolution/baseconf.

@@ -1,4 +1,5 @@
 ; One-time initialization code, not retained after startup is complete.
+; 2026-12-27: LLM-generated code: cutautoexecswitch, savescreenandhide, sendstarterscreen, gpcolor, closeststandardcolor and how the command line is passed on written by Claude Fable (Anthropic) in Claude Code
 
 	include "common/opl4.asm"
 	include "common/opn.asm"
@@ -18,8 +19,13 @@ startup
 	ld a,e
 	ld (gpsettings.sharedpages+2),a
 	ld d,b
+	push de
+	call cutautoexecswitch
+	call savescreenandhide
+	pop de
 	call quitifanotherinstanceisrunning
 	call setsharedpages ;quitifanotherinstanceisrunning leaves another app's page at 0xc000, where the loader runs
+	call hidefromparent
 	call turnturboon
 	ld e,7
 	OS_CLS
@@ -42,6 +48,24 @@ startup
 	ld hl,kernelmismatchstr
 	ret nz
 	endif
+;backdrop.asm gets its page while its image in gp.com is intact
+	OS_NEWPAGE
+	or a
+	ld hl,outofmemorystr
+	ret nz
+	ld a,e
+	ld (backdroppage),a
+	SETPG4000
+	ld hl,backdropcode
+	ld de,BACKDROP_CODE_ADDR
+	ld bc,backdropcodesize
+	ldir
+	ld a,(user_scr1_high) ;GP has the screen here, without it the kernel gives the dummy page
+	ld (backdrophiddentextpage),a
+	ld a,(user_scr1_low)
+	ld (backdrophiddencolorpage),a
+	ld a,(gpsettings.sharedpages+2)
+	SETPG4000
 	ld de,currentfolder
 	OS_GETPATH
 	ld hl,(currentfolder+2)
@@ -297,6 +321,8 @@ neogsdmaoptionstr     db MISC_OPTION_WINDOW_Y+5,MISC_OPTION_WINDOW_X+1,"[ ] NeoG
 	ifdef DIRECT_PRINTING
 kernelmismatchstr db "GP was built for a different NedoOS kernel!",0
 	endif
+outofmemorystr db "Out of memory!",0
+autoexecswitchstr db "--autoexec",0
 settingsheaderstr db "GP v0.9.0 Settings",0
 setuphotkeysstr db "ESC=Save&Continue  Space=Select  Up/Down=Nagivate",0
 mididevicestr db "MIDI Device...",0
@@ -1221,6 +1247,78 @@ istfmpresent
 	cp 254
 	ret
 
+cutautoexecswitch
+;only as the whole argument. showfirstscreen gives the screen back then, a .bat goes on when GP has started
+	ld hl,COMMANDLINE
+	call skipword_hl
+	call skipspaces_hl
+	push hl
+	ld de,autoexecswitchstr
+.compareloop
+	ld a,(de)
+	cp (hl)
+	jr nz,.end
+	inc hl
+	inc de
+	or a
+	jr nz,.compareloop
+.end
+	pop hl
+	ret nz
+	ld (hl),a
+	inc a
+	ld (showfirstscreen.startedbyautoexec),a
+	ret
+
+SCREEN_TEXT_PAGE_FROM_DUMMY = -1 ;kernel/main.asm: pgscr0_1 = pgkillable-1
+SCREEN_COLOR_PAGE_FROM_DUMMY = 3 ;kernel/main.asm: pgscr0_0 = pgkillable+3
+
+savescreenandhide
+;does nothing after hotkey O. Hides after the copy: a commander in the terminal clears the screen when its child hides
+;with --autoexec showfirstscreen hides
+	ld a,(user_scr0_low)
+	ld hl,user_scr0_high
+	cp (hl) ;an app that the OS has just started has no screen: both hold the kernel's dummy page
+	ret nz
+	ifdef DIRECT_PRINTING
+	YIELD ;nvfast draws its cursor again right after it has started this program, the picture must not catch it halfway
+	ld hl,backdropcode
+	ld de,BACKDROP_CODE_ADDR
+	ld bc,backdropcodesize
+	ldir
+	ld a,(user_scr0_high)
+	add a,SCREEN_TEXT_PAGE_FROM_DUMMY
+	ld hl,BACKDROP_TEXT_ROWS
+	ld de,starterscreen
+	call backdropcopypage
+	ld a,(user_scr0_low)
+	add a,SCREEN_COLOR_PAGE_FROM_DUMMY
+	ld hl,BACKDROP_COLOR_ROWS
+	call backdropcopypage
+	ld a,(gpsettings.sharedpages)
+	SETPGC000
+	ld de,fullpathbuffer
+	OS_GETPAL ;the palette of the app that has the screen: the commander's
+	ld hl,fullpathbuffer
+	ld de,standardpalette
+	ld b,2*PALETTE_COLOR_COUNT
+.comparepaletteloop
+	ld a,(de)
+	cp (hl)
+	ret nz ;the commander sleeps on: its redrawing would delay the running GP when the palette changes, see .foundplayer
+	inc hl
+	inc de
+	djnz .comparepaletteloop
+	endif
+hidefromparent
+;a second call does nothing in the kernel
+	ld a,(showfirstscreen.startedbyautoexec)
+	or a
+	ret nz
+	ld hl,-1 ;result for the parent: nv in the terminal doesn't scroll the screen then
+	OS_HIDEFROMPARENT
+	ret
+
 quitifanotherinstanceisrunning
 ;d = current pid
 	ld e,1
@@ -1256,11 +1354,249 @@ quitifanotherinstanceisrunning
 	jr nz,.searchloop
 	ret
 .foundplayer
-	ld hl,COMMANDLINE
-	ld de,0xc000+COMMANDLINE
-	ld bc,COMMANDLINE_sz
+	ifdef DIRECT_PRINTING
+	call sendstarterscreen
+	endif
+	ld hl,COMMANDLINE+3
+	ld de,0xc000+COMMANDLINE+3
+	ld bc,COMMANDLINE_sz-3
 	ldir
+	ld hl,(COMMANDLINE)
+	ld (0xc000+COMMANDLINE),hl
+	ld a,(COMMANDLINE+2)
+	ld (0xc000+COMMANDLINE+2),a ;the running GP polls this byte, the rest is complete by now
+	ifdef DIRECT_PRINTING
+.picturewaitframes=$+1
+	ld b,0
+.waitforpictureloop
+	ld a,b
+	or a
+	jr z,.quit
+	push bc
+	YIELD
+	pop bc
+	dec b
+	ld a,(backdropimageisnew)
+	or a
+	jr nz,.waitforpictureloop
+.quit
+	endif
+	ld hl,-1 ;result for the parent if savescreenandhide didn't hide
 	QUIT
+
+	ifdef DIRECT_PRINTING
+sendstarterscreen
+;0xc000 = main page of the running GP
+;GP gets the screen that savescreenandhide saved, in the colors of its own palette. Not if it won't notice the
+;command line (zero in the byte it polls), has the screen itself or is another build
+	ld a,(COMMANDLINE+2)
+	or a
+	ret z
+	ld a,(0xc000+user_scr0_low)
+	ld hl,0xc000+user_scr0_high
+	cp (hl)
+	ret nz
+	ld a,(0xc000+backdroppage)
+	SETPG4000
+	ld hl,backdropcode
+	ld de,BACKDROP_CODE_ADDR
+	ld b,backdropbuildmarksize
+.comparebuildmarkloop
+	ld a,(de)
+	cp (hl)
+	ret nz
+	inc hl
+	inc de
+	djnz .comparebuildmarkloop
+	ld de,fullpathbuffer
+	OS_GETPAL ;the palette of the app that has the screen: the starter's
+	ld hl,fullpathbuffer
+	ld de,fullpathbuffer
+	ld b,PALETTE_COLOR_COUNT
+.gpcolorloop
+;the palette shrinks in place into the table of gpcolor
+	push bc
+	ld a,(hl)
+	inc hl
+	inc hl
+	push hl
+	push de
+	call closeststandardcolor
+	pop de
+	pop hl
+	ld (de),a
+	inc de
+	pop bc
+	djnz .gpcolorloop
+	ld hl,starterscreen
+	ld de,backdropimage
+	ld bc,BACKDROP_PAGE_IMAGE_SIZE
+	ldir
+	ld bc,BACKDROP_PAGE_IMAGE_SIZE
+.colorloop
+	push bc
+	ld c,(hl)
+	push hl
+	ld a,c
+	and %01000111 ;ink: color in bits 0-2, bright in bit 6
+	cp %01000000
+	jr c,$+4
+	sub %00111000
+	call gpcolor
+	cp 8
+	jr c,$+4
+	add a,%00111000
+	ld b,a
+	ld a,c
+	and %10111000 ;paper: color in bits 3-5, bright in bit 7
+	rrca
+	rrca
+	rrca
+	cp %00010000
+	jr c,$+4
+	sub 8
+	call gpcolor
+	cp 8
+	jr c,$+4
+	add a,8
+	rlca
+	rlca
+	rlca
+	or b
+	pop hl
+	ld (de),a
+	inc hl
+	inc de
+	pop bc
+	dec bc
+	ld a,b
+	or c
+	jr nz,.colorloop
+	ld hl,backdrophelpstr
+	ld de,starterscreen ;free now: the row as columns, then as colors
+	ld ix,starterscreen+BACKDROP_COLUMN_COUNT
+	ld b,BACKDROP_COLUMN_COUNT
+.helploop
+	ld a,(hl)
+	inc hl
+	cp BACKDROP_HELP_COLOR
+	jr nz,.helpchar
+	ld c,(hl)
+	inc hl
+	jr .helploop
+.helpchar
+	ld (de),a
+	ld (ix),c
+	inc de
+	inc ix
+	djnz .helploop
+	ld hl,starterscreen
+	ld de,backdropimage+BACKDROP_BOTTOM_ROW
+	ld ix,backdropimage+BACKDROP_HALF_IMAGE_SIZE+BACKDROP_BOTTOM_ROW
+	ld b,BACKDROP_ROW_SIZE
+.helptextloop
+;text page: the even columns are in the first half, the odd columns in the second
+	ld a,(hl)
+	ld (de),a
+	inc hl
+	inc de
+	ld a,(hl)
+	ld (ix),a
+	inc hl
+	inc ix
+	djnz .helptextloop
+	ld de,backdropimage+BACKDROP_PAGE_IMAGE_SIZE+BACKDROP_HALF_IMAGE_SIZE+BACKDROP_BOTTOM_ROW
+	ld ix,backdropimage+BACKDROP_PAGE_IMAGE_SIZE+BACKDROP_BOTTOM_ROW
+	ld b,BACKDROP_ROW_SIZE
+.helpcolorloop
+;color page: the even columns are in the second half, the odd columns in the first
+	ld a,(hl)
+	ld (de),a
+	inc hl
+	inc de
+	ld a,(hl)
+	ld (ix),a
+	inc hl
+	inc ix
+	djnz .helpcolorloop
+	ld a,1
+	ld (backdropimageisnew),a
+	ld a,PICTURE_WAIT_FRAMES
+	ld (quitifanotherinstanceisrunning.picturewaitframes),a
+	ret
+
+gpcolor
+;a = number of a color in the starter's palette
+;out: a = number of the closest color in GP's palette
+	ld hl,fullpathbuffer
+	add a,l
+	ld l,a
+	jr nc,$+3
+	inc h
+	ld a,(hl)
+	ret
+
+PALETTE_COLOR_COUNT = 16
+PICTURE_WAIT_FRAMES = 50 ;the running GP polls its command line once a frame, a second is the limit if it hangs
+	assert PALETTE_COLOR_COUNT == 16 ;closeststandardcolor stops at bit 4 of the number
+BACKDROP_HELP_COLOR = 1 ;in backdrophelpstr: the next byte is the color from here on
+BACKDROP_HELP_COLOR_COUNT = 7
+COLOR_BACKDROP_HELP_KEY = 0x28 ;black on cyan: the labels of nv's bottom line, nv/nv.asm _HINTCOLOR0
+COLOR_BACKDROP_HELP_LABEL = 0xb0 ;black on bright yellow
+backdrophelpstr
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," Space "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Next song  "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," Esc "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Return   Type"
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," GP "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL,"in command line to open full player  "
+	assert $-backdrophelpstr == BACKDROP_COLUMN_COUNT+2*BACKDROP_HELP_COLOR_COUNT ;the bottom row of the picture, nv in the terminal leaves it empty
+
+standardpalette ;GP sets no palette of its own
+	STANDARDPAL
+
+closeststandardcolor
+;a = first byte of a palette color, %grbG11RB inverted
+;out: a = number of the closest color in standardpalette
+	ld (.color),a
+	ld hl,standardpalette
+	ld bc,255 ;b = number, c = smallest difference so far
+.colorloop
+.color=$+1
+	ld a,0
+	xor (hl)
+	inc hl
+	inc hl
+	and %11110011
+	ld de,%00010011 ;d = difference; e = G, R and B count double, they are 2/3 of the brightness
+	push bc
+	ld b,8
+.bitloop
+	rrca
+	jr nc,.samebit
+	inc d
+	bit 0,e
+	jr z,.samebit
+	inc d
+.samebit
+	rrc e
+	djnz .bitloop
+	pop bc
+	ld a,d
+	cp c
+	jr nc,.notcloser
+	ld c,a
+	ld a,b
+	ld (.closest),a
+.notcloser
+	inc b
+	bit 4,b
+	jr z,.colorloop
+.closest=$+1
+	ld a,0
+	ret
+	endif
 
 isplayer
 ;de = command line file name
@@ -1297,3 +1633,6 @@ firmwareerrorstr
 builtininifile
 	incbin "gp.ini"
 builtininifilesize=$-builtininifile
+
+starterscreen
+	assert starterscreen+BACKDROP_IMAGE_SIZE <= 0xc000 ;savescreenandhide fills it with the screen pages mapped at 0xc000

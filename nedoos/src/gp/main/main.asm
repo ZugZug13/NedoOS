@@ -1,4 +1,5 @@
 ; 2026-12-27: LLM-generated code: the window shown while a folder is scanned written by Claude Opus (Anthropic) in Claude Code
+; 2026-12-27: LLM-generated code: the calls of backdrop.asm written by Claude Fable (Anthropic) in Claude Code
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
@@ -12,7 +13,7 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_PANEL_FILE_COUNT = 127 ;the panel is a window into the paged file list if the folder has more files
+BROWSER_PANEL_FILE_COUNT = 125 ;the panel is a window into the paged file list if the folder has more files
 BROWSER_WINDOW_STEP = 64 ;the window moves by about half of the panel
 BROWSER_PAGE_FILE_COUNT = 0x4000/FILE_DATA_SIZE
 BROWSER_MAX_FILE_COUNT = 2048
@@ -44,13 +45,16 @@ STARTUP_LOADER_ADDR = 0xfc00 ;the startup loader runs in the shared page at 0xc0
 	assert PLAYERSTART+moonxmsize <= STARTUP_LOADER_ADDR
 	assert STARTUP_LOADER_ADDR+loadercodesize <= 0x10000
 	assert RADIXSORT_WORKBUFFER+BROWSER_PAGE_FILE_COUNT*4 <= STARTUP_LOADER_ADDR ;showfirstscreen still runs there after the first folder was sorted
+BACKDROP_CODE_ADDR = PLAYERSTART ;backdrop.asm is called with jumptopage4000
+BACKDROP_OFF = 0
+BACKDROP_SHOWN = 1
+BACKDROP_ARMED = 2
 STACK_ADDR = 0x4000
 
 	org PROGSTART
 
 mainbegin
 	ld sp,STACK_ADDR
-	OS_HIDEFROMPARENT
 	jp startplayer
 
 ;must not use anything above SYSTEM_MEMORY_END, vgm.asm unpacks there while the progress is drawn
@@ -173,7 +177,7 @@ playloop
 isplaying=$+1
 	ld a,0
 	or a
-	jr z,checkmsgs
+	jr z,notplaying
 	call musicplay
 	call z,playnextfile
 checkmsgs
@@ -203,6 +207,12 @@ processmsg
 	ex de,hl
 	jp (hl)
 
+notplaying
+	ld a,(backdropstate)
+	cp BACKDROP_SHOWN
+	call z,returnscreen
+	jr checkmsgs
+
 printerrorandexit
 	call print_hl
 	ld hl,pressanykeystr
@@ -221,7 +231,12 @@ startcommandlinefile
 	ld (hl),'p'
 	inc hl
 	ld (hl),0
-	ret
+	ld hl,backdropstate
+	ld a,(hl)
+	cp BACKDROP_ARMED
+	ret nz
+	ld (hl),BACKDROP_OFF
+	jp drawui
 
 opencommandlinefile
 ;out: cf=1 if the file was found and selected
@@ -285,9 +300,9 @@ mainidle
 	or a
 	ret z
 gotcommandline
-	call turnturboon
 	or 255 ;set zf=0
 	call setcurrentpanel
+	call takescreen
 	jp processcommandline
 
 playnokeypressed
@@ -639,6 +654,9 @@ startplaying
 	ld (.filext1),bc
 	call isfileplaylist
 	jp z,.loadplaylist
+	ld a,(backdropstate)
+	cp BACKDROP_ARMED
+	call z,drawbackdrop
 ;the file attribute holds the player id from the extension map of this session
 .fileattrib=$+1
 	ld a,0
@@ -1475,15 +1493,47 @@ drawplaylistwindow
 
 redraw	ld e,7
 	OS_CLS
-drawui	call drawbrowserwindow
+drawui
+backdropstate=$+1
+	ld a,BACKDROP_OFF
+	or a
+	jr nz,drawbackdropui
+	call drawbrowserwindow
 	call drawplaylistwindow
 	call drawdialog
 	ld ix,hotkeybarui
 	call drawcustomui
+drawplayerifplaying
 	ld a,(isplaying)
 	or a
 	ret z
 	jp drawplayer
+
+drawbackdropui
+	cp BACKDROP_ARMED
+	ret z
+	call drawbackdrop
+	jr drawplayerifplaying
+
+takescreen
+	ifdef DIRECT_PRINTING ;backdrop.asm relies on the same kernel internals
+	ld hl,backdroptakescreen
+	jr callbackdroppage
+	else
+	jp turnturboon
+	endif
+returnscreen
+	ld hl,backdropreturnscreen
+	jr callbackdroppage
+drawbackdrop
+	ld hl,backdropdraw
+callbackdroppage
+;hl = routine of backdrop.asm, it returns to the caller of this function
+	ld a,(curpg4000)
+	ld e,a
+backdroppage=$+1
+	ld a,0
+	jp jumptopage4000
 
 drawplayer
 	ld ix,(CUSTOMUIADDR)
@@ -2841,6 +2891,9 @@ runoptions
 	push bc
 	call unloadplayers
 	call freebrowserpages
+	ld a,(backdroppage)
+	ld e,a
+	OS_DELPAGE
 	call closeplayersfile
 	call savedefaultplaylist
 	ld a,(gpsettings.sharedpages+2)
@@ -2871,6 +2924,11 @@ loadercode
 	include "startuploader.asm"
 	ent
 loadercodesize=$-loadercode
+backdropcode
+	disp BACKDROP_CODE_ADDR
+	include "backdrop.asm"
+	ent
+backdropcodesize=$-backdropcode
 mainend
 mainsize=mainend-mainbegin
 
@@ -2893,6 +2951,7 @@ currentfolder
 fullpathbuffer
 linebuffer ;for printing repeated characters
 	ds MAXPATH_sz
+	assert fullpathbuffer+MAXPATH_sz <= backdropcode ;quitifanotherinstanceisrunning fills it, then reads the image of backdrop.asm
 
 	struct PANEL
 filecount ds 1
