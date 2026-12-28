@@ -106,6 +106,7 @@ What follows from that:
 - A running GP that gets a command line takes the screen and, if the starting instance left a picture, draws it instead of its panels until
   it knows whether a song starts (`backdropstate`). When nothing plays any more it gives the screen back with `OS_SETGFX` -1. After that
   RShift+Enter doesn't reach GP, the kernel offers no other way to give the screen back. Without `DIRECT_PRINTING` there is no backdrop.
+  Tab (`showplayerui`) leaves the backdrop while a song plays: GP draws its panels and keeps the screen when the song ends.
 - The kernel changes the palette only at the frame interrupt after `OS_SETGFX`, and a copy of the picture is slower than the beam. So
   `backdroptakescreen` draws the picture into the kernel's second screen while it is hidden (`startup.asm` stores its page numbers for it while GP has the screen),
   takes the screen, waits one `YIELD`, shows the second screen with `OS_SETSCREEN`, draws the first one and goes back to it.
@@ -114,7 +115,9 @@ What follows from that:
   cleared `backdropimageisnew`, at most `PICTURE_WAIT_FRAMES`, and quits. A cold start hides after the search for a
   running GP (`hidefromparent`). With GP's own palette it hides early as before.
 - `gp --autoexec` (`cutautoexecswitch`): the startup runs with the screen as always, so the user sees the step at which a device hangs.
-  Then `showfirstscreen` gives the screen back and only then hides from the parent: a .bat goes on when GP is ready. No device window.
+  Then `showfirstscreen` gives the screen back and only then hides from the parent: a .bat goes on when GP is ready. No panels (the terminal's
+  palette would show them in red until it redraws) and no device window. The option "Resident player" isn't stored in `gp.ini`: `readautoexec`
+  ticks it if `autoexec.bat` starts GP, `updateautoexec` adds or removes the line. When `checkinifile` resets the settings, it is on by default.
 - The starting instance saves the screen before it hides: nv clears the screen when its child hides. It never takes the screen, and in the
   running GP it writes only the command line and the backdrop page: VGZ borrows the rest of that GP's main memory.
 

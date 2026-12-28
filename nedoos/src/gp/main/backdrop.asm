@@ -164,4 +164,4 @@ backdropcopyhalf
 
 backdropimage
 	assert backdropimage+BACKDROP_IMAGE_SIZE <= BACKDROP_CODE_ADDR+0x4000
-	assert BACKDROP_OFF == 0 && BACKDROP_SHOWN != 0 && BACKDROP_ARMED != 0 ;backdropreturnscreen; backdropdraw and backdroptakescreen pass the state on as the direction
+	assert BACKDROP_OFF == 0 && BACKDROP_SHOWN != 0 && BACKDROP_ARMED != 0 ;backdropreturnscreen and showplayerui; backdropdraw and backdroptakescreen pass the state on as the direction

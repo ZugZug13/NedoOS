@@ -1,4 +1,5 @@
 ; One-time initialization code, not retained after startup is complete.
+; 2026-12-28: LLM-generated code: the "Resident player" option and cuttrailingspaces written by Claude Opus (Anthropic) in Claude Code
 
 	include "common/opl4.asm"
 	include "common/opn.asm"
@@ -19,6 +20,7 @@ startup
 	ld (gpsettings.sharedpages+2),a
 	ld d,b
 	push de
+	call cuttrailingspaces
 	call cutautoexecswitch
 	call savescreenandhide
 	pop de
@@ -127,6 +129,7 @@ runsetup
 	ld hl,(gpsettings.neogsdma)
 	ld a,(hl)
 	call setneogsdma
+	call readautoexec
 	call redrawplayersetupui
 	ld hl,playersetupmsgtable
 	ld (currentmsgtable),hl
@@ -143,7 +146,7 @@ checkinifile
 	or h
 	jr z,.isoutdated
 	ld a,(hl)
-	cp '5'
+	cp '6'
 	ret z
 .isoutdated
 	ld hl,builtininifile
@@ -156,6 +159,8 @@ checkinifile
 	call parsesettings
 	ld a,1
 	ld (runplayersetup),a
+	ld a,'X'
+	ld (residentplayeroptionstr+3),a
 	ret
 
 checkneogsdma
@@ -233,10 +238,12 @@ slowtfmoption
 	dw slowtfmoptionstr : dw slowtfmhandler : dw slowtfmoptiondescstr
 slowmidiuartoption
 	dw slowmidiuartoptionstr : dw slowmidiuarthandler : dw slowmidiuartoptiondescstr
-enablevisualizersoption
-	dw enablevisualizersoptionstr : dw enablevisualizershandler : dw enablevisualizersoptiondescstr
 neogsdmaoption
 	dw neogsdmaoptionstr : dw neogsdmahandler : dw neogsdmaoptiondescstr
+enablevisualizersoption
+	dw enablevisualizersoptionstr : dw enablevisualizershandler : dw enablevisualizersoptiondescstr
+residentplayeroption
+	dw residentplayeroptionstr : dw residentplayerhandler : dw residentplayeroptiondescstr
 playersetupoptioncount=($-playersetupoptions)/6
 
 MIDI_DEVICE_WINDOW_X = 4
@@ -257,7 +264,7 @@ playersetupui
 	CUSTOMUIPRINTTEXT ,MOD_DEVICE_WINDOW_X+2,MOD_DEVICE_WINDOW_Y,moddevicestr
 	CUSTOMUIDRAWWINDOW ,MOD_DEVICE_WINDOW_X,MOD_DEVICE_WINDOW_Y,24,3
 	CUSTOMUIPRINTTEXT ,MOD_DEVICE_WINDOW_X+2,MOD_DEVICE_WINDOW_Y,moddevicestr
-	CUSTOMUIDRAWWINDOW ,MISC_OPTION_WINDOW_X,MISC_OPTION_WINDOW_Y,34,5
+	CUSTOMUIDRAWWINDOW ,MISC_OPTION_WINDOW_X,MISC_OPTION_WINDOW_Y,34,6
 	CUSTOMUIPRINTTEXT ,MISC_OPTION_WINDOW_X+2,MISC_OPTION_WINDOW_Y,miscoptionstr
 	CUSTOMUIDRAWEND
 
@@ -314,14 +321,18 @@ modoption3str db MOD_DEVICE_WINDOW_Y+3,MOD_DEVICE_WINDOW_X+1,"[ ] GeneralSound  
 bomgemoonoptionstr    db MISC_OPTION_WINDOW_Y+1,MISC_OPTION_WINDOW_X+1,"[ ] OPL3-only Device (BomgeMoon)  ",0
 slowtfmoptionstr      db MISC_OPTION_WINDOW_Y+2,MISC_OPTION_WINDOW_X+1,"[ ] Slow TurboSound-FM            ",0
 slowmidiuartoptionstr db MISC_OPTION_WINDOW_Y+3,MISC_OPTION_WINDOW_X+1,"[ ] MIDI UART at 3.5Mhz CPU       ",0
-enablevisualizersoptionstr db MISC_OPTION_WINDOW_Y+4,MISC_OPTION_WINDOW_X+1,"[ ] Enable Visualizers            ",0
-neogsdmaoptionstr     db MISC_OPTION_WINDOW_Y+5,MISC_OPTION_WINDOW_X+1,"[ ] NeoGS DMA                     ",0
+neogsdmaoptionstr     db MISC_OPTION_WINDOW_Y+4,MISC_OPTION_WINDOW_X+1,"[ ] NeoGS DMA                     ",0
+enablevisualizersoptionstr db MISC_OPTION_WINDOW_Y+5,MISC_OPTION_WINDOW_X+1,"[ ] Enable Visualizers            ",0
+residentplayeroptionstr db MISC_OPTION_WINDOW_Y+6,MISC_OPTION_WINDOW_X+1,"[ ] Resident player               ",0
 
 	ifdef DIRECT_PRINTING
 kernelmismatchstr db "GP was built for a different NedoOS kernel!",0
 	endif
 outofmemorystr db "Out of memory!",0
 autoexecswitchstr db "--autoexec",0
+autoexecfilename db "autoexec.bat",0
+batcommentstr db "rem ",0
+playercommandstr db "gp",0
 settingsheaderstr db "GP v0.9.0 Settings",0
 setuphotkeysstr db "ESC=Save&Continue  Space=Select  Up/Down=Nagivate",0
 mididevicestr db "MIDI Device...",0
@@ -340,11 +351,13 @@ slowtfmoptiondescstr db "Включите, если ваш TurboSound-FM работает плохо или не 
 slowmidiuartoptiondescstr db "Включите, если MIDI в MultiSound не работает или слышны обрывки нот.",0
 enablevisualizersoptiondescstr db "Разрешает плееру показывать визуализацию во время проигрывания.",0
 neogsdmaoptiondescstr db "Быстрая передача в NeoGS. ОПАСНО для ATM 7.x и ранее с переходником от Zorel!",0
+residentplayeroptiondescstr db "Запуск плеера при старте системы, интерфейс плеера интегрирован в nv.com.",0
 
 activeoption db 0
 computertype db 0 ;COMPUTER_* + '0'
 inifileversionsettings dw 0
 inifilesize dw 0
+autoexecend dw 0 ;end of the text in autoexecbuffer
 
 exitplayersetup
 	pop hl
@@ -364,7 +377,163 @@ exitplayersetup
 	ld de,inifilebuffer
 	ld hl,(inifilesize)
 	OS_WRITEHANDLE
+	call closestream_file
+	jp updateautoexec
+
+readautoexec
+;ticks the option if autoexec.bat starts the player
+	ld de,autoexecfilename
+	call openstream_file
+	ld hl,0
+	or a
+	jr nz,.nofile
+	ld de,autoexecbuffer
+	ld hl,AUTOEXEC_BUFFER_SIZE-1
+	call readstream_file
+	push hl
+	call closestream_file
+	pop hl
+.nofile
+	ld de,autoexecbuffer
+	add hl,de
+	ld (autoexecend),hl
+	ld (hl),0
+	call findautoexecline
+	ld a,'X'
+	jr z,.setoption
+	call isautoexectoolong
+	ret nc
+	ld a,' '
+.setoption
+	ld (residentplayeroptionstr+3),a
+	ld (updateautoexec.oldoption),a
+	ret
+
+isautoexectoolong
+;out: cf=1 if the file fills the buffer: it may be longer, so it can't be written back
+	ld hl,(autoexecend)
+	ld de,-(autoexecbuffer+AUTOEXEC_BUFFER_SIZE-1)
+	add hl,de
+	ret
+
+updateautoexec
+;adds the line that starts the player or removes all such lines if the option was changed
+	ld a,(residentplayeroptionstr+3)
+.oldoption=$+1
+	cp ' '
+	ret z
+.removeloop
+	call findautoexecline
+	jr nz,.write
+	ld de,hl
+.findlineend
+	ld a,(hl)
+	inc hl
+	cp ' '
+	jr nc,.findlineend
+	or a
+	jr nz,$+3
+	dec hl ;the last line has no line end
+	cp "\r"
+	jr nz,.remove
+	ld a,(hl)
+	cp "\n"
+	jr nz,$+3
+	inc hl
+.remove
+	push hl
+	ld bc,hl
+	ld hl,(autoexecend)
+	sub hl,bc
+	ld bc,hl
+	inc bc ;the terminator
+	pop hl
+	ldir
+	dec de
+	ld (autoexecend),de
+	jr .removeloop
+.write
+	ld de,autoexecfilename
+	OS_CREATEHANDLE
+	or a
+	ret nz
+	ld a,b
+	ld (filehandle),a
+	ld de,autoexecbuffer
+	ld a,(residentplayeroptionstr+3)
+	cp 'X'
+	jr nz,$+5
+	ld de,autoexecline
+	ld hl,(autoexecend)
+	sub hl,de
+	ld a,(filehandle)
+	ld b,a
+	OS_WRITEHANDLE
 	jp closestream_file
+
+findautoexecline
+;out: zf=1 and hl = line if autoexecbuffer has a line with "gp" and "--autoexec" behind it that isn't a comment
+	ld hl,autoexecbuffer
+.lineloop
+	ld (.line),hl
+	call skipspaces_hl
+	ld de,batcommentstr
+	call startswith_hl
+	jr z,.skipline
+	ld de,playercommandstr
+	call findinline_hl
+	jr nz,.skipline
+	ld de,autoexecswitchstr
+	call findinline_hl
+	jr z,.found
+.skipline
+	ld a,(hl)
+	inc hl
+	cp ' '
+	jr nc,.skipline
+	or a
+	jr nz,.lineloop
+	inc a
+	ret
+.found
+.line=$+1
+	ld hl,0
+	ret
+
+findinline_hl
+;hl = text, de = lower case string to find
+;out: zf=1 and hl behind the string if found, zf=0 and hl at the end of the line if not
+	push de
+	call startswith_hl
+	pop de
+	ret z
+	ld a,(hl)
+	cp ' '
+	ret c
+	inc hl
+	jr findinline_hl
+
+startswith_hl
+;hl = text, de = lower case string
+;out: zf=1 and hl behind the string if the text starts with it, zf=0 and hl unchanged if not
+	push hl
+.loop
+	ld a,(de)
+	or a
+	jr z,.found
+	ld a,(hl)
+	call tolower
+	ex de,hl
+	cp (hl)
+	ex de,hl
+	inc hl
+	inc de
+	jr z,.loop
+	pop hl
+	ret
+.found
+	pop de
+	ret
 
 updatecheckbox
 ;hl = ini address
@@ -524,6 +693,15 @@ setneogsdma
 	ld a,'X'
 	ld (neogsdmaoptionstr+3),a
 	ret
+
+residentplayerhandler
+	call isautoexectoolong
+	ret c
+	ld hl,residentplayeroptionstr+3
+	ld a,(hl)
+	xor 'X'^' '
+	ld (hl),a
+	jp drawsetupoptions
 
 getactiveoptionaddr
 ;hl=base addr
@@ -1246,6 +1424,21 @@ istfmpresent
 	cp 254
 	ret
 
+cuttrailingspaces
+;nv pads the extension of the song to three characters
+	ld hl,COMMANDLINE
+	ld bc,COMMANDLINE_sz
+	xor a
+	cpir
+	dec hl
+.loop
+	dec hl
+	ld a,(hl)
+	cp ' '
+	ret nz
+	ld (hl),0
+	jr .loop
+
 cutautoexecswitch
 ;only as the whole argument. showfirstscreen gives the screen back then, a .bat goes on when GP has started
 	ld hl,COMMANDLINE
@@ -1538,16 +1731,16 @@ PICTURE_WAIT_FRAMES = 50 ;the running GP polls its command line once a frame, a 
 	assert PALETTE_COLOR_COUNT == 16 ;closeststandardcolor stops at bit 4 of the number
 BACKDROP_HELP_COLOR = 1 ;in backdrophelpstr: the next byte is the color from here on
 BACKDROP_HELP_COLOR_COUNT = 7
-COLOR_BACKDROP_HELP_KEY = 0x28 ;black on cyan: the labels of nv's bottom line, nv/nv.asm _HINTCOLOR0
-COLOR_BACKDROP_HELP_LABEL = 0xb0 ;black on bright yellow
+COLOR_BACKDROP_HELP_KEY = 0xb0 ;black on bright yellow
+COLOR_BACKDROP_HELP_LABEL = 0x28 ;black on cyan: the labels of nv's bottom line, nv/nv.asm _HINTCOLOR0
 backdrophelpstr
-	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL,"           "
 	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," Space "
-	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Next song  "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Next song   "
 	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," Esc "
-	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Return   Type"
-	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," GP "
-	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL,"in command line to open full player  "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Return   "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," Tab "
+	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Open full player            "
 	assert $-backdrophelpstr == BACKDROP_COLUMN_COUNT+2*BACKDROP_HELP_COLOR_COUNT ;the bottom row of the picture, nv in the terminal leaves it empty
 
 standardpalette ;GP sets no palette of its own
@@ -1631,5 +1824,9 @@ builtininifile
 	incbin "gp.ini"
 builtininifilesize=$-builtininifile
 
+autoexecline db "gp.com --autoexec\r\n" ;updateautoexec writes it together with autoexecbuffer
+	assert $ == autoexecbuffer
 starterscreen
 	assert starterscreen+BACKDROP_IMAGE_SIZE <= 0xc000 ;savescreenandhide fills it with the screen pages mapped at 0xc000
+autoexecbuffer equ starterscreen ;free in the settings screen
+AUTOEXEC_BUFFER_SIZE equ BACKDROP_IMAGE_SIZE

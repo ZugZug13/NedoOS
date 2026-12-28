@@ -50,12 +50,16 @@ and shows only its window over it, with its keys in the bottom line. When
 nothing plays any more (the songs are
 over or you have pressed Esc), the commander gets the screen back. After that
 RShift+Enter doesn't switch to the player: start gp without a file to get its
-own screen with the file browser and the playlist.
+own screen with the file browser and the playlist. Tab opens that screen while
+a song plays, the music goes on.
 
 To start the player from autoexec.bat without leaving it in front, use the
 line gp --autoexec. The player starts with its screen as usual, so you can see
 every step, then it gives the screen back and stays in background. The next
 commands of the file run when the player is ready. Type gp to see the player.
+The option Resident player in the player's settings (O key) adds the line
+gp.com --autoexec at the start of bin\autoexec.bat for you, or removes it.
+It is already on at the first start and when a new version resets the settings.
 
 ZXM-MoonSound firmware
 

@@ -1,4 +1,5 @@
 ; One-time player loading at the end of startup, not retained after startup is complete.
+; 2026-12-28: LLM-generated code: showfirstscreen.startinbackground written by Claude Opus (Anthropic) in Claude Code
 ; It runs at STARTUP_LOADER_ADDR in the shared page at 0xc000, because the players are read to 0x4000
 ; and the biggest ones overwrite the startup code at 0x8000.
 
@@ -87,6 +88,10 @@ showfirstscreen
 ;the last step of the startup: draws the UI and shows the found devices in a window on top of it
 ;the window stays for a few seconds, or until the next redraw if a song is started
 ;doesn't return, continues in the main loop
+.startedbyautoexec=$+1
+	ld a,0
+	or a
+	jr nz,.startinbackground
 	call opencommandlinefile
 	jr nc,.nosong
 	ld a,(browserpanel.currentfileindex)
@@ -104,10 +109,6 @@ showfirstscreen
 	jp startcommandlinefile ;returns to playloop, the player overwrites this code
 .nosong
 	call startcommandlinefile
-.startedbyautoexec=$+1
-	ld a,0
-	or a
-	jr nz,.givescreenback
 	ld hl,devicewindowui
 	ld (drawdialog.uiaddr),hl
 	call drawdevicewindow
@@ -140,8 +141,14 @@ showfirstscreen
 	pop bc
 	xor a
 	jr .nextframe
-.givescreenback
-	call returnscreen
+.startinbackground
+;draws no panels, the terminal's palette would show them in red until it redraws
+	ld a,BACKDROP_ARMED
+	ld (backdropstate),a
+	call opencommandlinefile
+	call returnscreen ;sets BACKDROP_OFF
+	or a ;no file to start
+	call startcommandlinefile
 	OS_HIDEFROMPARENT
 	jp playloop
 

@@ -1,3 +1,4 @@
+; 2026-12-28: LLM-generated code: showplayerui written by Claude Opus (Anthropic) in Claude Code
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
@@ -286,6 +287,7 @@ playmsghandlers_start
 	db key_redraw    : dw redraw
 	db ' '	         : dw playnextfile
 	db key_esc       : dw stopplaying
+	db key_tab       : dw showplayerui
 playmsghandlers_end
 
 mainidle
@@ -1489,6 +1491,10 @@ drawplaylistwindow
 	call printtext_hl
 	jr drawplaylistfileslist
 
+showplayerui
+;leaves the backdrop, the song goes on
+	xor a
+	ld (backdropstate),a
 redraw	ld e,7
 	OS_CLS
 drawui
