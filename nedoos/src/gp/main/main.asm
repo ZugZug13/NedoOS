@@ -1,4 +1,3 @@
-; 2026-12-28: LLM-generated code: showplayerui written by Claude Opus (Anthropic) in Claude Code
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"

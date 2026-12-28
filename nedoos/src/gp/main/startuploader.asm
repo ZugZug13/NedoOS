@@ -1,5 +1,4 @@
 ; One-time player loading at the end of startup, not retained after startup is complete.
-; 2026-12-28: LLM-generated code: showfirstscreen.startinbackground written by Claude Opus (Anthropic) in Claude Code
 ; It runs at STARTUP_LOADER_ADDR in the shared page at 0xc000, because the players are read to 0x4000
 ; and the biggest ones overwrite the startup code at 0x8000.
 

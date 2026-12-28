@@ -1,5 +1,4 @@
 ; One-time initialization code, not retained after startup is complete.
-; 2026-12-28: LLM-generated code: the "Resident player" option and cuttrailingspaces written by Claude Opus (Anthropic) in Claude Code
 
 	include "common/opl4.asm"
 	include "common/opn.asm"
