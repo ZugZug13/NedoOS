@@ -1,4 +1,4 @@
-; ProTracker and Sound Tracker (STC, STP) modules player for AY8910/TurboSound
+; ProTracker, Sound Tracker (STC, STP) and ASC Sound Master (ASC) modules player for AY8910/TurboSound
 ; Player for MIDI UART connected to AY/YM2608 IOA port bit 2 (e.g. ZX MultiSound)
 ; LLM-generated code: the spectrum visualizer (ayspectrum*) was written by Claude Opus (Anthropic) in Claude Code
 
@@ -70,6 +70,14 @@ isfilesupported
 	sbc hl,de
 	jr z,.tsmodule
 .checkpt
+	ld a,c
+	cp 'a'
+	jr nz,.checkpt2
+	ld hl,'s'*256+'c'
+	sbc hl,de
+	ret nz
+	jr .tsmodule
+.checkpt2
 	ld a,d
 	cp 't'
 	ret nz
@@ -175,7 +183,8 @@ musicload
 	xor a
 	ret
 .ptfile
-	ld a,e
+	ld a,c
+	add a,e
 	ld (fileformat),a
 	ex de,hl
 	call openstream_file
@@ -193,13 +202,16 @@ pageC000=$+1
 	push hl
 	call closestream_file
 	pop ix
-fileformat=$+1 ;last letter of the file extension
+fileformat=$+1 ;first + last letter of the file extension
 	ld a,0
 	ld hl,stcinit
-	cp 'c'
+	cp 's'+'c'
 	jr z,.stmodule
 	ld hl,stpinit
-	cp 'p'
+	cp 's'+'p'
+	jr z,.stmodule
+	ld hl,ascinit
+	cp 'a'+'c'
 	jr nz,.ptmodule
 .stmodule
 	call stinit
@@ -655,6 +667,7 @@ settitle
 	include "../_sdk/file.asm"
 	include "ptsplay/ptsplay.asm"
 	include "ptsplay/stplay.asm"
+	include "ptsplay/ascplay.asm"
 	include "common/memorystream.asm"
 	include "common/muldiv.asm"
 	include "common/turbo.asm"
@@ -762,7 +775,7 @@ midplay
 initokstr
 	db "OK\r\n",0
 playernamestr
-	db "AY PT/ST/UART",0
+	db "AY PT/ST/ASC/UART",0
 spectrumlabelstr
 	db "Spectrum",0
 velocitylabelstr

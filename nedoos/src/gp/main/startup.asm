@@ -1,5 +1,4 @@
 ; One-time initialization code, not retained after startup is complete.
-; 2026-12-28: LLM-generated code: saving and sending the starter's screen written by Claude Opus (Anthropic) in Claude Code
 
 	include "common/opl4.asm"
 	include "common/opn.asm"

@@ -2,7 +2,7 @@
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 ;
 ; Plays the files directly. The song is played once, then bit 7 of SETUP is set, as ptsplay does it.
-; stplay is the common part of both formats, stcinit and stpinit set the addresses of the routines that differ.
+; stplay is the common part of all formats, stcinit, stpinit and ascinit (ascplay.asm) set the addresses of the routines that differ.
 ; Follows the original players with these exceptions:
 ; - notes above 95 sound like note 95, the originals read behind their note tables
 ; - STC: missing samples and ornaments are ignored and the song ends at a missing pattern, the original searches on forever
@@ -68,6 +68,8 @@ ornamentline ds 1
 attenuation ds 1
 slidestep ds 1
 slide ds 2
+;only ASC
+	ds 17 ;see ASCCHANNEL
 	ends
 
 	struct STPLAYER
@@ -89,7 +91,7 @@ stplayer = VARS1+VRS.ChanA ;ptsplay clears its variables for each of its songs
 	assert VRS.ChanA+STPLAYER <= VRS.AYREGS ;stplayer needs another place if it grows
 
 stinit
-;hl = stcinit or stpinit
+;hl = stcinit, stpinit or ascinit
 ;MDLADDR = file, ix = its size
 ;out: cf=1 if the song is ready to play, cf=0 otherwise
 	ld (.initformat),hl
@@ -100,11 +102,32 @@ stinit
 	ldir
 	xor a
 	ld (SETUP),a
-	call stcreatenotetable
 	ld bc,ix
 	ld a,b
 	cp MDLADDR/256 ;larger files don't fit in the buffer
 	ret nc
+.initformat=$+1
+	call 0
+	ret nc
+	ld a,1
+	ld (stplayer+STPLAYER.framesleft),a
+	ld a,(stnextposition.lastposition)
+	inc a
+	call setprogressdelta
+	ld hl,VARS1+VRS.CurPos
+	ld (hl),-1
+	call stsetposition
+	ccf
+	ret
+
+streadheader
+;reads the part of the header that is the same in STC and STP
+;bc = file size
+;out: cf=1 if it is valid, a = first byte of the positions, de = address behind it, bc = file size, hl = address of the next offset in the header
+	push bc
+	ld hl,.firstoctave
+	call stcreatenotetable
+	pop bc
 	ld a,(MDLADDR+6)
 	cp 0xc3 ;third jp of the original STP player. In a song it's the high byte of an offset, which can't be that large
 	jr nz,.hassong
@@ -128,24 +151,15 @@ stinit
 	ret nc
 	ld a,(de)
 	inc de
-.initformat=$+1
-	call 0
-	ret nc
-	ld a,1
-	ld (stplayer+STPLAYER.framesleft),a
-	ld a,(stnextposition.lastposition)
-	inc a
-	call setprogressdelta
-	ld hl,VARS1+VRS.CurPos
-	ld (hl),-1
-	call stsetposition
-	ccf
 	ret
+.firstoctave ;the periods of Sound Tracker, not the same as the ST table of PT3
+	dw 0x0ef8,0x0e10,0x0d60,0x0c80,0x0bd8,0x0b28,0x0a88,0x09f0,0x0960,0x08e0,0x0858,0x07e0
 
 stcinit
-;a = last position, de = address of the positions
-;bc = file size, hl = address of the next offset in the header
+;bc = file size
 ;out: cf=1 if the header is valid, cf=0 otherwise
+	call streadheader
+	ret nc
 	ld (stnextposition.lastposition),a
 	ld (stplayer+STPLAYER.positions),de
 	call stgetpointer
@@ -181,9 +195,10 @@ stcinit
 	ret
 
 stpinit
-;a = number of positions, de = address behind it
-;bc = file size, hl = address of the next offset in the header
+;bc = file size
 ;out: cf=1 if the header is valid, cf=0 otherwise
+	call streadheader
+	ret nc
 	sub 1
 	ccf
 	ret nc
@@ -266,8 +281,7 @@ stgetpointer
 	assert MDLADDR == 0x8000 ;stgetpointer adds it with set 7,h
 
 stcreatenotetable
-;the periods of Sound Tracker, not the same as the ST table of PT3
-	ld hl,.firstoctave
+;hl = tone periods of the first octave
 	ld de,NT_
 	ld bc,12*2
 	ldir
@@ -288,8 +302,6 @@ stcreatenotetable
 	ex de,hl
 	djnz .noteloop
 	ret
-.firstoctave
-	dw 0x0ef8,0x0e10,0x0d60,0x0c80,0x0bd8,0x0b28,0x0a88,0x09f0,0x0960,0x08e0,0x0858,0x07e0
 
 stgetperiod
 ;a = note

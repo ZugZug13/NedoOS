@@ -22,6 +22,7 @@ Supported formats:
  - ts   same as pt3
  - stc  AY
  - stp  AY
+ - asc  AY
  - mod  MoonSound, GeneralSound/NeoGS (via soundcard firmware)
  - s3m  MoonSound
  - xm   MoonSound
@@ -37,12 +38,12 @@ using headphones.
 While MoonSound plays .mod, .s3m and .xm files, the player shows a volume bar
 for each channel. For .mid and .rcp files there is a bar for each of the 16
 MIDI channels, it shows how hard the notes are hit (velocity), not the volume
-of the channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc and .stp
-files, the player shows the spectrum of the music, low notes on the left. For
-.vgm files with an AY8910, OPL/OPL2/OPL3/OPL4, YM2151, YM2203, YM2608 or YM2612
-it shows how loud the notes of the FM, SSG and wave channels and the drums are.
-You can turn the bars off with the option Enable Visualizers in the player's
-settings, or with EnableVisualizers=0 in bin\gp\gp.ini
+of the channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc, .stp and
+.asc files, the player shows the spectrum of the music, low notes on the left.
+For .vgm files with an AY8910, OPL/OPL2/OPL3/OPL4, YM2151, YM2203, YM2608 or
+YM2612 it shows how loud the notes of the FM, SSG and wave channels and the
+drums are. You can turn the bars off with the option Enable Visualizers in the
+player's settings, or with EnableVisualizers=0 in bin\gp\gp.ini
 
 If the player is already running and you start it again with a song, for
 example with Enter on the file in a commander, it keeps the commander's screen

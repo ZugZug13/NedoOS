@@ -1,5 +1,3 @@
-; 2026-12-28: LLM-generated code: the backdrop routines written by Claude Opus (Anthropic) in Claude Code
-
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
@@ -2150,6 +2148,7 @@ extensionmap
 	db "pt2",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "stc",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "stp",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "asc",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "ts",0,FILE_ATTRIB_INVALID_PLAYER_ID
 	db "vgm",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "vgz",FILE_ATTRIB_INVALID_PLAYER_ID
