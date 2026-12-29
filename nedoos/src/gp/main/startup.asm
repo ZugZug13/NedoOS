@@ -523,9 +523,9 @@ updatecheckbox
 	ld c,a
 	ld b,1
 	ld a,'X'
-	ld (updateradiobuttons.selectionsymbol),a
+	ld (updateoptionmarks.selectionsymbol),a
 	ld a,'1'
-	jr updateradiobuttons.updateoptions
+	jr updateoptionmarks
 
 updateradiobuttons
 ;hl = ini address
@@ -534,9 +534,15 @@ updateradiobuttons
 ;a = active option
 	ld c,a
 	ld a,254
-	ld (.selectionsymbol),a
+	ld (updateoptionmarks.selectionsymbol),a
 	ld a,'0'
-.updateoptions
+updateoptionmarks
+;hl = ini address
+;de = option structs
+;b = option count
+;c = active option
+;a = ini digit of the first option
+;.selectionsymbol = mark of the active option
 	ld (.basedigit),a
 	ld a,h
 	or l

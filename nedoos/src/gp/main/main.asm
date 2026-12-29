@@ -328,7 +328,7 @@ playmsghandlers_end
 mainidle
 	YIELD
 	YIELD
-.wait2frames
+mainidle2frames
 	YIELD
 	YIELD
 	ld a,(COMMANDLINE+2)
@@ -916,7 +916,7 @@ drawmovedcursor
 .drawall
 	call drawcurrentpanelfilelist
 .wait
-	jp mainidle.wait2frames ;the same cursor speed on fast and slow computers while a key is held
+	jp mainidle2frames ;the same cursor speed on fast and slow computers while a key is held
 .drawline
 	ld ix,(currentpaneladdr)
 	ld de,(currentpanelpos)
@@ -1386,7 +1386,9 @@ getfiledataoffset
 ;out: hl = index * FILE_DATA_SIZE
 	ld l,a
 	ld h,0
-.hlindex
+getfiledataoffsethl
+;hl = index
+;out: hl = index * FILE_DATA_SIZE
 	ld de,hl
 	add hl,hl
 	add hl,hl
@@ -2382,7 +2384,7 @@ fillbrowserpanel
 	add hl,de
 	jr c,.findpageloop
 	sbc hl,de
-	call getfiledataoffset.hlindex
+	call getfiledataoffsethl
 	set 6,h ;+0x4000
 	ld de,browserpanel.fileslist
 	ld a,(browserpanel.filecount)
