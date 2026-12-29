@@ -1,4 +1,5 @@
 ; One-time initialization code, not retained after startup is complete.
+; 2026-12-28: LLM-generated code: saving and sending the starter's screen written by Claude Opus (Anthropic) in Claude Code
 
 	include "common/opl4.asm"
 	include "common/opn.asm"
@@ -48,24 +49,6 @@ startup
 	ld hl,kernelmismatchstr
 	ret nz
 	endif
-;backdrop.asm gets its page while its image in gp.com is intact
-	OS_NEWPAGE
-	or a
-	ld hl,outofmemorystr
-	ret nz
-	ld a,e
-	ld (backdroppage),a
-	SETPG4000
-	ld hl,backdropcode
-	ld de,BACKDROP_CODE_ADDR
-	ld bc,backdropcodesize
-	ldir
-	ld a,(user_scr1_high) ;GP has the screen here, without it the kernel gives the dummy page
-	ld (backdrophiddentextpage),a
-	ld a,(user_scr1_low)
-	ld (backdrophiddencolorpage),a
-	ld a,(gpsettings.sharedpages+2)
-	SETPG4000
 	ld de,currentfolder
 	OS_GETPATH
 	ld hl,(currentfolder+2)
@@ -327,7 +310,6 @@ residentplayeroptionstr db MISC_OPTION_WINDOW_Y+6,MISC_OPTION_WINDOW_X+1,"[ ] Re
 	ifdef DIRECT_PRINTING
 kernelmismatchstr db "GP was built for a different NedoOS kernel!",0
 	endif
-outofmemorystr db "Out of memory!",0
 autoexecswitchstr db "--autoexec",0
 autoexecfilename db "autoexec.bat",0
 batcommentstr db "rem ",0
@@ -1463,6 +1445,16 @@ cutautoexecswitch
 
 SCREEN_TEXT_PAGE_FROM_DUMMY = -1 ;kernel/main.asm: pgscr0_1 = pgkillable-1
 SCREEN_COLOR_PAGE_FROM_DUMMY = 3 ;kernel/main.asm: pgscr0_0 = pgkillable+3
+SECOND_SCREEN_TEXT_PAGE_FROM_DUMMY = -3 ;kernel/main.asm: pgscr1_1 = pgkillable-3
+SECOND_SCREEN_COLOR_PAGE_FROM_DUMMY = 1 ;kernel/main.asm: pgscr1_0 = pgkillable+1
+STARTERSCREEN_ROW_SIZE = 40
+STARTERSCREEN_COLUMN_COUNT = 2*STARTERSCREEN_ROW_SIZE
+STARTERSCREEN_HALF_SIZE = BACKDROP_ROW_COUNT*STARTERSCREEN_ROW_SIZE
+STARTERSCREEN_BOTTOM_ROW = (BACKDROP_ROW_COUNT-1)*STARTERSCREEN_ROW_SIZE ;in a half
+STARTERSCREEN_PAGE_SIZE = 2*STARTERSCREEN_HALF_SIZE ;both halves of a screen page
+STARTERSCREEN_SIZE = 2*STARTERSCREEN_PAGE_SIZE ;the text page, then the color page
+SCREEN_TEXT_ROWS = 0xc000+BACKDROP_ROWS_OFFSET
+SCREEN_COLOR_ROWS = 0xc000+BACKDROP_ROWS_OFFSET+1 ;the color of an odd column is one byte after its character
 
 savescreenandhide
 ;does nothing after hotkey O. Hides after the copy: a commander in the terminal clears the screen when its child hides
@@ -1473,19 +1465,15 @@ savescreenandhide
 	ret nz
 	ifdef DIRECT_PRINTING
 	YIELD ;nvfast draws its cursor again right after it has started this program, the picture must not catch it halfway
-	ld hl,backdropcode
-	ld de,BACKDROP_CODE_ADDR
-	ld bc,backdropcodesize
-	ldir
 	ld a,(user_scr0_high)
 	add a,SCREEN_TEXT_PAGE_FROM_DUMMY
-	ld hl,BACKDROP_TEXT_ROWS
+	ld hl,SCREEN_TEXT_ROWS
 	ld de,starterscreen
-	call backdropcopypage
+	call copyscreenpage
 	ld a,(user_scr0_low)
 	add a,SCREEN_COLOR_PAGE_FROM_DUMMY
-	ld hl,BACKDROP_COLOR_ROWS
-	call backdropcopypage
+	ld hl,SCREEN_COLOR_ROWS
+	call copyscreenpage
 	ld a,(gpsettings.sharedpages)
 	SETPGC000
 	ld de,fullpathbuffer
@@ -1556,19 +1544,15 @@ quitifanotherinstanceisrunning
 	ld a,(COMMANDLINE+2)
 	ld (0xc000+COMMANDLINE+2),a ;the running GP polls this byte, the rest is complete by now
 	ifdef DIRECT_PRINTING
-.picturewaitframes=$+1
-	ld b,0
+	ld b,PICTURE_WAIT_FRAMES
 .waitforpictureloop
-	ld a,b
+	ld a,(0xc000+COMMANDLINE_PICTURE)
 	or a
 	jr z,.quit
 	push bc
 	YIELD
 	pop bc
-	dec b
-	ld a,(backdropimageisnew)
-	or a
-	jr nz,.waitforpictureloop
+	djnz .waitforpictureloop
 .quit
 	endif
 	QUIT
@@ -1576,8 +1560,10 @@ quitifanotherinstanceisrunning
 	ifdef DIRECT_PRINTING
 sendstarterscreen
 ;0xc000 = main page of the running GP
-;GP gets the screen that savescreenandhide saved, in the colors of its own palette. Not if it won't notice the
-;command line (zero in the byte it polls), has the screen itself or is another build
+;puts the screen that savescreenandhide saved into the kernel's second screen, in the colors of GP's palette. Not if GP won't
+;notice the command line (zero in the byte it polls) or has the screen itself
+	xor a
+	ld (COMMANDLINE_PICTURE),a
 	ld a,(COMMANDLINE+2)
 	or a
 	ret z
@@ -1585,18 +1571,6 @@ sendstarterscreen
 	ld hl,0xc000+user_scr0_high
 	cp (hl)
 	ret nz
-	ld a,(0xc000+backdroppage)
-	SETPG4000
-	ld hl,backdropcode
-	ld de,BACKDROP_CODE_ADDR
-	ld b,backdropbuildmarksize
-.comparebuildmarkloop
-	ld a,(de)
-	cp (hl)
-	ret nz
-	inc hl
-	inc de
-	djnz .comparebuildmarkloop
 	ld de,fullpathbuffer
 	OS_GETPAL ;the palette of the app that has the screen: the starter's
 	ld hl,fullpathbuffer
@@ -1617,11 +1591,8 @@ sendstarterscreen
 	inc de
 	pop bc
 	djnz .gpcolorloop
-	ld hl,starterscreen
-	ld de,backdropimage
-	ld bc,BACKDROP_PAGE_IMAGE_SIZE
-	ldir
-	ld bc,BACKDROP_PAGE_IMAGE_SIZE
+	ld hl,starterscreen+STARTERSCREEN_PAGE_SIZE
+	ld bc,STARTERSCREEN_PAGE_SIZE
 .colorloop
 	push bc
 	ld c,(hl)
@@ -1653,18 +1624,17 @@ sendstarterscreen
 	rlca
 	or b
 	pop hl
-	ld (de),a
+	ld (hl),a
 	inc hl
-	inc de
 	pop bc
 	dec bc
 	ld a,b
 	or c
 	jr nz,.colorloop
 	ld hl,backdrophelpstr
-	ld de,starterscreen ;free now: the row as columns, then as colors
-	ld ix,starterscreen+BACKDROP_COLUMN_COUNT
-	ld b,BACKDROP_COLUMN_COUNT
+	ld de,fullpathbuffer ;the row as columns, then as colors
+	ld ix,fullpathbuffer+STARTERSCREEN_COLUMN_COUNT
+	ld b,STARTERSCREEN_COLUMN_COUNT
 .helploop
 	ld a,(hl)
 	inc hl
@@ -1679,10 +1649,10 @@ sendstarterscreen
 	inc de
 	inc ix
 	djnz .helploop
-	ld hl,starterscreen
-	ld de,backdropimage+BACKDROP_BOTTOM_ROW
-	ld ix,backdropimage+BACKDROP_HALF_IMAGE_SIZE+BACKDROP_BOTTOM_ROW
-	ld b,BACKDROP_ROW_SIZE
+	ld hl,fullpathbuffer
+	ld de,starterscreen+STARTERSCREEN_BOTTOM_ROW
+	ld ix,starterscreen+STARTERSCREEN_HALF_SIZE+STARTERSCREEN_BOTTOM_ROW
+	ld b,STARTERSCREEN_ROW_SIZE
 .helptextloop
 ;text page: the even columns are in the first half, the odd columns in the second
 	ld a,(hl)
@@ -1694,9 +1664,9 @@ sendstarterscreen
 	inc hl
 	inc ix
 	djnz .helptextloop
-	ld de,backdropimage+BACKDROP_PAGE_IMAGE_SIZE+BACKDROP_HALF_IMAGE_SIZE+BACKDROP_BOTTOM_ROW
-	ld ix,backdropimage+BACKDROP_PAGE_IMAGE_SIZE+BACKDROP_BOTTOM_ROW
-	ld b,BACKDROP_ROW_SIZE
+	ld de,starterscreen+STARTERSCREEN_PAGE_SIZE+STARTERSCREEN_HALF_SIZE+STARTERSCREEN_BOTTOM_ROW
+	ld ix,starterscreen+STARTERSCREEN_PAGE_SIZE+STARTERSCREEN_BOTTOM_ROW
+	ld b,STARTERSCREEN_ROW_SIZE
 .helpcolorloop
 ;color page: the even columns are in the second half, the odd columns in the first
 	ld a,(hl)
@@ -1708,10 +1678,65 @@ sendstarterscreen
 	inc hl
 	inc ix
 	djnz .helpcolorloop
+	ld a,(curpgc000)
+	push af
 	ld a,1
-	ld (backdropimageisnew),a
-	ld a,PICTURE_WAIT_FRAMES
-	ld (quitifanotherinstanceisrunning.picturewaitframes),a
+	ld (copyscreenpage.draw),a
+	ld a,(user_scr0_high)
+	add a,SECOND_SCREEN_TEXT_PAGE_FROM_DUMMY
+	ld hl,SCREEN_TEXT_ROWS
+	ld de,starterscreen
+	call copyscreenpage
+	push de
+	ld a,(user_scr0_high)
+	add a,SECOND_SCREEN_TEXT_PAGE_FROM_DUMMY
+	ld hl,SCREEN_COLOR_ROWS+BACKDROP_COLORS_OFFSET
+	call copyscreenpage
+	pop de
+	ld a,(user_scr0_low)
+	add a,SECOND_SCREEN_COLOR_PAGE_FROM_DUMMY
+	ld hl,SCREEN_COLOR_ROWS
+	call copyscreenpage
+	pop af
+	SETPGC000
+	ld a,1
+	ld (COMMANDLINE_PICTURE),a
+	ret
+
+copyscreenpage
+;a = screen page
+;hl = first row of its lower half
+;de = its part of starterscreen
+;out: de = the next part
+	SETPGC000
+	push hl
+	call .copyhalf
+	pop hl
+	set 5,h
+	res 0,l
+.copyhalf
+	ld a,BACKDROP_ROW_COUNT
+.rowloop
+	push af
+	push hl
+	ld bc,STARTERSCREEN_ROW_SIZE
+.draw=$+1
+	ld a,0
+	or a
+	jr z,.save
+	ex de,hl
+	ldir
+	ex de,hl
+	jr .nextrow
+.save
+	ldir
+.nextrow
+	pop hl
+	ld bc,BACKDROP_ROW_STEP
+	add hl,bc
+	pop af
+	dec a
+	jr nz,.rowloop
 	ret
 
 gpcolor
@@ -1740,7 +1765,7 @@ backdrophelpstr
 	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Return   "
 	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_KEY," Tab "
 	db BACKDROP_HELP_COLOR,COLOR_BACKDROP_HELP_LABEL," Open full player            "
-	assert $-backdrophelpstr == BACKDROP_COLUMN_COUNT+2*BACKDROP_HELP_COLOR_COUNT ;the bottom row of the picture, nv in the terminal leaves it empty
+	assert $-backdrophelpstr == STARTERSCREEN_COLUMN_COUNT+2*BACKDROP_HELP_COLOR_COUNT ;the bottom row of the picture, nv in the terminal leaves it empty
 
 standardpalette ;GP sets no palette of its own
 	STANDARDPAL
@@ -1826,6 +1851,6 @@ builtininifilesize=$-builtininifile
 autoexecline db "gp.com --autoexec\r\n" ;updateautoexec writes it together with autoexecbuffer
 	assert $ == autoexecbuffer
 starterscreen
-	assert starterscreen+BACKDROP_IMAGE_SIZE <= 0xc000 ;savescreenandhide fills it with the screen pages mapped at 0xc000
+	assert starterscreen+STARTERSCREEN_SIZE <= 0xc000 ;savescreenandhide fills it with the screen pages mapped at 0xc000
 autoexecbuffer equ starterscreen ;free in the settings screen
-AUTOEXEC_BUFFER_SIZE equ BACKDROP_IMAGE_SIZE
+AUTOEXEC_BUFFER_SIZE equ STARTERSCREEN_SIZE

@@ -21,7 +21,6 @@ Limits are given as labels and asserts: look up their values in the sources or i
 | `config.asm` | build switches: `DIRECT_PRINTING`, `ENABLE_VISUALIZER` |
 | `main/main.asm` | the core: browser, playlist, player loading, UI, tables of players and extensions, memory layout |
 | `main/startup.asm`, `startuploader.asm` | settings, device detection, first load of the players. Not resident |
-| `main/backdrop.asm` | the backdrop (the commander's screen behind the player window) and its picture, in a page of its own at `PLAYERSTART` |
 | `main/textscreen.asm` | all drawing on the text screen |
 | `players/playerdefs.asm` | the player interface: header, `GPSETTINGS`, custom UI commands, window templates |
 | `players/*.asm` | one file per player, its own parts are in the folders next to it |
@@ -88,7 +87,7 @@ A mistake here crashes only VGZ files, while they load. Load several big ones af
 2. `startup`: save the text screen to `starterscreen` (the rest of the page behind the startup code) and hide from the parent
    (`savescreenandhide`, after one `YIELD`: nvfast draws its cursor again right after the start, a copy without the wait can catch it halfway). If GP is already running, give it the saved screen and the command line and leave
    (`quitifanotherinstanceisrunning`). Otherwise screen on, check the kernel, read `gp/gp.ini`, the settings screen if needed, `copysettings`,
-   a page for `backdrop.asm`, then detect the CPU speed and the sound devices. The results go to `GPSETTINGS`.
+   then detect the CPU speed and the sound devices. The results go to `GPSETTINGS`.
 3. `loadplayers`: opens `gp/gp.plr`, checks its size, then for each enabled player in id order: new page at `PLAYERSTART`, read the player, `playerinit`,
    `isfilesupported` for every extension in `extensionmap` that has no player yet. Big players overwrite the startup code.
 4. `unloadplayers`: only the extension map stays. Then the playlist, the first folder, `showfirstscreen`, `playloop`.
@@ -107,19 +106,22 @@ What follows from that:
   it knows whether a song starts (`backdropstate`). When nothing plays any more it gives the screen back with `OS_SETGFX` -1. After that
   RShift+Enter doesn't reach GP, the kernel offers no other way to give the screen back. Without `DIRECT_PRINTING` there is no backdrop.
   Tab (`showplayerui`) leaves the backdrop while a song plays: GP draws its panels and keeps the screen when the song ends.
+- The backdrop (the commander's screen behind the player window) has a page of its own only while it is in use: `takescreen` allocates it, it stays from song
+  to song, `leavebackdrop` frees it. If there is no free page, GP draws its panels.
 - The kernel changes the palette only at the frame interrupt after `OS_SETGFX`, and a copy of the picture is slower than the beam. So
-  `backdroptakescreen` draws the picture into the kernel's second screen while it is hidden (`startup.asm` stores its page numbers for it while GP has the screen),
-  takes the screen, waits one `YIELD`, shows the second screen with `OS_SETSCREEN`, draws the first one and goes back to it.
+  the starting `gp.com` draws the picture into the kernel's second screen while it is hidden (`sendstarterscreen`), with a copy of the colors in the unused part of the
+  text page. `takescreen` takes the screen, waits one `YIELD`, shows the second screen with `OS_SETSCREEN`, copies its text page to the backdrop page, draws
+  the first screen from there and goes back to it. If GP loses the focus before the copy is complete, the backdrop is garbled until the user leaves it.
 - That switch is clean only if GP runs first after the frame interrupt. So a starting `gp.com` whose commander has another palette than GP
   doesn't hide from it (`savescreenandhide`): the commander sleeps, and its redrawing can't delay GP. The `gp.com` waits until GP has
-  cleared `backdropimageisnew`, at most `PICTURE_WAIT_FRAMES`, and quits. A cold start hides after the search for a
+  cleared `COMMANDLINE_PICTURE` (the last byte of the command line, set if there is a picture), at most `PICTURE_WAIT_FRAMES`, and quits. A cold start hides after the search for a
   running GP (`hidefromparent`). With GP's own palette it hides early as before.
 - `gp --autoexec` (`cutautoexecswitch`): the startup runs with the screen as always, so the user sees the step at which a device hangs.
   Then `showfirstscreen` gives the screen back and only then hides from the parent: a .bat goes on when GP is ready. No panels (the terminal's
   palette would show them in red until it redraws) and no device window. The option "Resident player" isn't stored in `gp.ini`: `readautoexec`
   ticks it if `autoexec.bat` starts GP, `updateautoexec` adds or removes the line. When `checkinifile` resets the settings, it is on by default.
 - The starting instance saves the screen before it hides: nv clears the screen when its child hides. It never takes the screen, and in the
-  running GP it writes only the command line and the backdrop page: VGZ borrows the rest of that GP's main memory.
+  running GP it writes only the command line: VGZ borrows the rest of that GP's main memory.
 
 ## Size limits: players
 
@@ -141,8 +143,7 @@ What follows from that:
 - `startplayer` must be at or below `SYSTEM_MEMORY_END` (assert), this limits the code and data in front of it.
 - `startuploader.asm` must fit between `STARTUP_LOADER_ADDR` and the end of the page (assert on `loadercodesize`).
 - `gp.com` as a file: the startup images follow the resident code and must end below the stack, so `mainend` has a limit, too. **No assert checks this.**
-- `starterscreen` (4,000 bytes) must fit behind the code of `startup.asm` in its page, and the code of `backdrop.asm` with its picture in one
-  page (asserts).
+- `starterscreen` (4,000 bytes) must fit behind the code of `startup.asm` in its page (assert).
 
 If you need more memory, reduce `BROWSER_PANEL_FILE_COUNT`, that frees several KB. The asserts next to it say what else to change. This moves
 `musicprogress` down into the memory that VGZ borrows, and then every VGZ fails. So move it next to `drawprogresscallback.loadingkey` first. Make this

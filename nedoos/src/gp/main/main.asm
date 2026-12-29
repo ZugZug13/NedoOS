@@ -1,3 +1,5 @@
+; 2026-12-28: LLM-generated code: the backdrop routines written by Claude Opus (Anthropic) in Claude Code
+
 	DEVICE ZXSPECTRUM128
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
@@ -11,7 +13,7 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_PANEL_FILE_COUNT = 125 ;the panel is a window into the paged file list if the folder has more files
+BROWSER_PANEL_FILE_COUNT = 122 ;the panel is a window into the paged file list if the folder has more files
 BROWSER_WINDOW_STEP = 64 ;the window moves by about half of the panel
 BROWSER_PAGE_FILE_COUNT = 0x4000/FILE_DATA_SIZE
 BROWSER_MAX_FILE_COUNT = 2048
@@ -43,10 +45,17 @@ STARTUP_LOADER_ADDR = 0xfc00 ;the startup loader runs in the shared page at 0xc0
 	assert PLAYERSTART+moonxmsize <= STARTUP_LOADER_ADDR
 	assert STARTUP_LOADER_ADDR+loadercodesize <= 0x10000
 	assert RADIXSORT_WORKBUFFER+BROWSER_PAGE_FILE_COUNT*4 <= STARTUP_LOADER_ADDR ;showfirstscreen still runs there after the first folder was sorted
-BACKDROP_CODE_ADDR = PLAYERSTART ;backdrop.asm is called with jumptopage4000
-BACKDROP_OFF = 0
-BACKDROP_SHOWN = 1
-BACKDROP_ARMED = 2
+BACKDROP_OFF = 0 ;GP draws its panels
+BACKDROP_SHOWN = 1 ;GP draws the commander's screen instead. When nothing plays anymore, the screen goes back to the commander
+BACKDROP_ARMED = 2 ;the commander's screen is drawn, GP draws no panels until it knows whether the command line starts a song
+BACKDROP_ROWS_OFFSET = 0x01c0 ;a screen page has two halves, one for the even and one for the odd columns, see textscreen.asm
+BACKDROP_ROW_COUNT = 25
+BACKDROP_ROW_STEP = 64
+BACKDROP_HALF_SCREEN_SIZE = BACKDROP_ROW_COUNT*BACKDROP_ROW_STEP
+BACKDROP_COLORS_OFFSET = 0x0800 ;the text page of the picture has a copy of its colors, too
+BACKDROP_PAGE_SIZE = 0x2000+BACKDROP_ROWS_OFFSET+BACKDROP_COLORS_OFFSET+BACKDROP_HALF_SCREEN_SIZE
+	assert BACKDROP_HALF_SCREEN_SIZE <= BACKDROP_COLORS_OFFSET
+COMMANDLINE_PICTURE = COMMANDLINE+COMMANDLINE_sz-1 ;not 0: a starting gp.com has put the commander's screen into the kernel's second screen
 STACK_ADDR = 0x4000
 
 	org PROGSTART
@@ -229,11 +238,10 @@ startcommandlinefile
 	ld (hl),'p'
 	inc hl
 	ld (hl),0
-	ld hl,backdropstate
-	ld a,(hl)
+	ld a,(backdropstate)
 	cp BACKDROP_ARMED
 	ret nz
-	ld (hl),BACKDROP_OFF
+	call leavebackdrop
 	jp drawui
 
 opencommandlinefile
@@ -1491,9 +1499,8 @@ drawplaylistwindow
 	jr drawplaylistfileslist
 
 showplayerui
-;leaves the backdrop, the song goes on
-	xor a
-	ld (backdropstate),a
+;the song goes on
+	call leavebackdrop
 redraw	ld e,7
 	OS_CLS
 drawui
@@ -1519,24 +1526,105 @@ drawbackdropui
 	jr drawplayerifplaying
 
 takescreen
-	ifdef DIRECT_PRINTING ;backdrop.asm relies on the same kernel internals
-	ld hl,backdroptakescreen
-	jr callbackdroppage
+;if a starting gp.com has left the commander's screen, GP keeps it in a page of its own and arms the backdrop
+	ifdef DIRECT_PRINTING ;the backdrop relies on the same kernel internals
+	ld a,(COMMANDLINE_PICTURE)
+	or a
+	jp z,turnturboon
+	ld a,(backdroppage)
+	or a
+	jr nz,.haspage
+	OS_NEWPAGE
+	or a
+	jr nz,.nopage
+	ld a,e
+	ld (backdroppage),a
+.haspage
+	call turnturboon
+	ld a,BACKDROP_ARMED
+	ld (backdropstate),a
+	YIELD ;the kernel changes the palette at the frame interrupt
+	ld e,1
+	OS_SETSCREEN
+	call savebackdrop
+	ld e,0
+	OS_SETSCREEN
+.done
+	xor a
+	ld (COMMANDLINE_PICTURE),a ;the starting gp.com waits for it
+	ret
+.nopage
+	call turnturboon
+	jr .done
 	else
 	jp turnturboon
 	endif
+
 returnscreen
-	ld hl,backdropreturnscreen
-	jr callbackdroppage
-drawbackdrop
-	ld hl,backdropdraw
-callbackdroppage
-;hl = routine of backdrop.asm, it returns to the caller of this function
-	ld a,(curpg4000)
+	ld e,-1 ;the kernel gives the screen to the program that had it before GP
+	OS_SETGFX
+leavebackdrop
+	xor a
+	ld (backdropstate),a
+	ld a,(backdroppage)
+	or a
+	ret z
 	ld e,a
+	xor a
+	ld (backdroppage),a
+	OS_DELPAGE
+	ret
+
+savebackdrop
+;copies the picture from the second screen to the backdrop page and draws it
+	ld a,(curpg8000)
+	push af
+	ld a,(curpgc000)
+	push af
+	ld a,(backdroppage)
+	SETPGC000
+	ld a,(user_scr1_high)
+	SETPG8000
+	ld hl,0x8000
+	ld de,0xc000
+	ld bc,BACKDROP_PAGE_SIZE
+	ldir
+	jr drawbackdroppage8000
+drawbackdrop
+	ld a,BACKDROP_SHOWN
+	ld (backdropstate),a
+	ld a,(curpg8000)
+	push af
+	ld a,(curpgc000)
+	push af
 backdroppage=$+1
-	ld a,0
-	jp jumptopage4000
+	ld a,0 ;0 = none
+	SETPG8000
+drawbackdroppage8000
+;0x8000 = page with the picture, the pages to restore at 0xc000 and 0x8000 are on the stack
+	ld a,(user_scr0_high) ;text, read right before mapping, see textscreen.asm
+	SETPGC000
+	ld hl,0x8000+BACKDROP_ROWS_OFFSET
+	call .copyhalves
+	ld a,(user_scr0_low) ;colors
+	SETPGC000
+	ld hl,0x8000+BACKDROP_ROWS_OFFSET+BACKDROP_COLORS_OFFSET
+	call .copyhalves
+	pop af
+	SETPGC000
+	pop af
+	SETPG8000
+	ret
+.copyhalves
+	ld de,0xc000+BACKDROP_ROWS_OFFSET
+	call .copyhalf
+	ld bc,0x2000-BACKDROP_HALF_SCREEN_SIZE
+	add hl,bc
+	ld de,0xe000+BACKDROP_ROWS_OFFSET
+.copyhalf
+	ld bc,BACKDROP_HALF_SCREEN_SIZE
+	ldir
+	ret
 
 drawplayer
 	ld ix,(CUSTOMUIADDR)
@@ -2894,9 +2982,6 @@ runoptions
 	push bc
 	call unloadplayers
 	call freebrowserpages
-	ld a,(backdroppage)
-	ld e,a
-	OS_DELPAGE
 	call closeplayersfile
 	call savedefaultplaylist
 	ld a,(gpsettings.sharedpages+2)
@@ -2927,11 +3012,6 @@ loadercode
 	include "startuploader.asm"
 	ent
 loadercodesize=$-loadercode
-backdropcode
-	disp BACKDROP_CODE_ADDR
-	include "backdrop.asm"
-	ent
-backdropcodesize=$-backdropcode
 mainend
 mainsize=mainend-mainbegin
 
@@ -2954,7 +3034,6 @@ currentfolder
 fullpathbuffer
 linebuffer ;for printing repeated characters
 	ds MAXPATH_sz
-	assert fullpathbuffer+MAXPATH_sz <= backdropcode ;quitifanotherinstanceisrunning fills it, then reads the image of backdrop.asm
 
 	struct PANEL
 filecount ds 1
