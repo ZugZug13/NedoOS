@@ -11,7 +11,7 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_PANEL_FILE_COUNT = 122 ;the panel is a window into the paged file list if the folder has more files
+BROWSER_PANEL_FILE_COUNT = 120 ;the panel is a window into the paged file list if the folder has more files
 BROWSER_WINDOW_STEP = 64 ;the window moves by about half of the panel
 BROWSER_PAGE_FILE_COUNT = 0x4000/FILE_DATA_SIZE
 BROWSER_MAX_FILE_COUNT = 2048
@@ -229,6 +229,8 @@ processcommandline
 	call opencommandlinefile
 startcommandlinefile
 ;cf=1 if the selected file has to be started
+;cf=0, zf=0 if no player handles the file
+	call nc,drawunsupportedfile
 	call c,startplaying
 	ld hl,COMMANDLINE
 	ld (hl),'g'
@@ -244,6 +246,7 @@ startcommandlinefile
 
 opencommandlinefile
 ;out: cf=1 if the file was found and selected
+;     cf=0, zf=0 if it isn't in the list, zf=1 if there is no file name
 	ld hl,COMMANDLINE
 	call skipword_hl
 	call skipspaces_hl
@@ -255,13 +258,40 @@ opencommandlinefile
 	call createfileslist
 	pop de
 	ld a,(de)
+	ld (.filenamestart),a
 	or a
 	call nz,findfile
 	push af
 	call selectbrowserfile
 	call drawui
 	pop af
+	ret c
+.filenamestart=$+1
+	ld a,0
+	or a
 	ret
+
+drawunsupportedfile
+;zf=1 if there is nothing to report
+;out: cf=0
+	ret z
+	ld a,(backdropstate)
+	cp BACKDROP_ARMED
+	call z,drawbackdrop ;playloop returns to the commander after the window
+	ld hl,unsupportedfileui | 0x8000
+	call showerrorwindow
+	or a
+	ret
+
+unsupportedfile1str db "No player for this file type.",0
+unsupportedfile2str db "Its sound device may be missing or off.",0
+
+unsupportedfileui
+	CUSTOMUIDRAWWINDOW ,18,8,42,4
+	CUSTOMUIPRINTTEXT ,20,8,errorwindowheaderstr
+	CUSTOMUIPRINTTEXT ,20,10,unsupportedfile1str
+	CUSTOMUIPRINTTEXT ,20,11,unsupportedfile2str
+	CUSTOMUIDRAWEND
 
 mainmsgtable
 	db (mainmsghandlers_end-mainmsghandlers_start)/3
@@ -718,8 +748,7 @@ startplaying
 .playerloaderror
 ;show the error in playlist mode too, skipping to the next file would retry loading players for every file
 	ld hl,playerloaderrorstr
-	ld (drawerrorwindowhl.errorstr),hl
-	jp drawerrorwindowhl.drawwindow
+	jp showerrorwindow
 
 changedrive
 	ld de,FILE_NAME_OFFSET-FILE_ATTRIB_OFFSET
@@ -1058,23 +1087,27 @@ drawerrorwindow
 	ld hl,(ERRORSTRINGADDR)
 drawerrorwindowhl
 ;hl = error string, 0 if there is nothing to print
-	ld (.errorstr),hl
 ;stop if loading was cancelled, drawprogresscallback has already taken esc from the keyboard
 	ld a,(drawprogresscallback.loadingkey)
 	cp key_esc
-	jr z,.drawwindow
+	jr z,showerrorwindow
 ;show the error if esc was pressed to avoid infinitely looping through unplayable files
+	push hl
 	OS_GETKEY
+	pop hl
 	cp key_esc
-	jr z,.drawwindow
+	jr z,showerrorwindow
 ;don't display errors in playlist mode and just skip to the next file silently
 	ld a,(browserpanel.isinactive)
 	or a
-	jr z,.drawwindow
+	jr z,showerrorwindow
 	call setnextfileindexandwrap
 	call drawui
 	jp startplaying
-.drawwindow
+
+showerrorwindow
+;hl = error string, 0 if there is nothing to print
+	ld (.errorstr),hl
 	ld de,COLOR_ERROR_WINDOW
 	call settextcolor
 .errorstr=$+1
@@ -2893,8 +2926,7 @@ createfileslist
 	ret z
 	call drawui
 	ld hl,toomanyfilesstr
-	ld (drawerrorwindowhl.errorstr),hl
-	jp drawerrorwindowhl.drawwindow
+	jp showerrorwindow
 
 setplayerids
 ;ix = panel
