@@ -932,9 +932,7 @@ visualizerupdate
 	cp c
 	jr z,.drawn
 	ld h,a
-	push bc
 	call checktimer
-	pop bc
 	ld a,h
 	jr c,.stop
 	push bc

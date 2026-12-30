@@ -10,6 +10,8 @@
 ; - define visualizergetlimit, it returns the level for the current volume of a channel. It is called only after events
 ; - define isvisualizertimeup, it tells when there is no time left for drawing
 ; - define visualizerlabelstr, the text in the lower right corner of the window
+; - define customvisualizerwindow if it has a window of its own with a second group of bars 2 columns behind the first one, see
+;   visualizerstart. visualizerlabelstr isn't needed then
 ; - call visualizerinit at init, visualizerstart when a song is ready, visualizerstop when it is unloaded, and visualizerdraw
 ;   on every tick, before waiting for the next one
 ; GP calls playerredraw every time after it draws the player window, also when a song is ready and when the focus returns.
@@ -55,6 +57,14 @@ visualizerstart
 ;a = channel count, 1..VISUALIZERMAXCHANNELS
 ;hl = address of the level of the first channel
 ;de = distance to the next one
+;only with customvisualizerwindow:
+;ix = window for drawcustomui
+;b = channels in the second group
+;c = column behind the last bar and its gap
+	ifdef customvisualizerwindow
+	ld (playerredraw.window),ix
+	ld ix,bc
+	endif
 	ld (visualizerdraw.firstaddress),hl
 	ld (visualizerdraw.address),hl
 	ld (visualizerdraw.stride),de
@@ -79,6 +89,12 @@ visualizerstart
 	add a,a
 	dec a
 	ld (visualizerdraw.barwidth),a
+	ifdef customvisualizerwindow
+	ld a,ixh
+	ld (visualizerdraw.secondgroupsize),a
+	ld a,ixl
+	ld (visualizerdraw.endposition),a
+	else
 	ld a,32
 	sub c
 	djnz $-1
@@ -122,6 +138,7 @@ visualizerstart
 	inc hl
 	jr nz,.labelloop
 	ld (visualizerui.label+CUSTOMUIPRINTTEXT.posx),a
+	endif
 .isenabled=$+1
 	ld a,0
 	ld (visualizerdraw.isactive),a
@@ -138,7 +155,12 @@ playerredraw
 	or a
 	ret z
 	ld (visualizerdraw.isvisible),a
+	ifdef customvisualizerwindow
+.window=$+2
+	ld ix,0
+	else
 	ld ix,visualizerui
+	endif
 .drawcustomui=$+1
 	call 0
 ;the levels have to match the empty window, the events of the coming tick stay
@@ -246,6 +268,14 @@ visualizerdraw
 .endposition=$+1
 	add a,0
 	ld e,a
+	ifdef customvisualizerwindow
+.secondgroupsize=$+1
+	ld a,0
+	cp b
+	jr nc,$+4
+	dec e
+	dec e
+	endif
 	ld d,VISUALIZER_WINDOW_Y+VISUALIZER_ROWS
 .barwidth=$+1
 	ld b,0
@@ -266,6 +296,8 @@ visualizerdraw
 	ld (hl),a
 	jr .nextchannel
 .isvisible db 0
+
+	ifndef customvisualizerwindow
 
 visualizerui
 ;visualizerstart sets the columns and widths
@@ -291,6 +323,8 @@ visualizerui
 .sideshadow
 	CUSTOMUIVERTICALLINE ,0,VISUALIZER_WINDOW_Y+1,VISUALIZER_ROWS+1
 	CUSTOMUIDRAWEND
+
+	endif
 
 	else
 

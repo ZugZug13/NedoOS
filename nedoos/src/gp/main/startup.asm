@@ -893,6 +893,7 @@ settingsvars
 	SETTINGSVARDEF 0x61,bomgemoonsettings,0
 	SETTINGSVARDEF 0x20,gpsettings.usemoonmid,0
 	SETTINGSVARDEF 0x75,gpsettings.usemoonxm,0
+	SETTINGSVARDEF 0x12,gpsettings.usemdx,0
 	SETTINGSVARDEF 0x11,gpsettings.mididevice,1
 	SETTINGSVARDEF 0x7E,gpsettings.moddevice,1
 	SETTINGSVARDEF 0x32,inifileversionsettings,0

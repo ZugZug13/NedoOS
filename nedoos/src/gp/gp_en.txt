@@ -17,6 +17,8 @@ Supported formats:
 	2x YM2151, YM2608 (also YM2203, YM2612 without DAC, ADPCM of Y8950)
  - vgz  same as vgm
  - mwm  MoonSound
+ - mdx  YM2151 together with YM2608, for songs with PCM8 also MoonSound
+        (see below)
  - pt2  AY
  - pt3  AY, TurboSound (2x AY)
  - ts   same as pt3
@@ -42,8 +44,9 @@ of the channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc, .stp and
 .asc files, the player shows the spectrum of the music, low notes on the left.
 For .vgm files with an AY8910, OPL/OPL2/OPL3/OPL4, YM2151, YM2203, YM2608 or
 YM2612 it shows how loud the notes of the FM, SSG and wave channels and the
-drums are. You can turn the bars off with the option Enable Visualizers in the
-player's settings, or with EnableVisualizers=0 in bin\gp\gp.ini
+drums are. For .mdx files there is a bar for each FM channel and each sample
+(PCM) channel. You can turn the bars off with the option Enable Visualizers in
+the player's settings, or with EnableVisualizers=0 in bin\gp\gp.ini
 
 If the player is already running and you start it again with a song, for
 example with Enter on the file in a commander, it keeps the commander's screen
@@ -174,6 +177,25 @@ player doesn't send them to NeoGS.
 A Recomposer song that repeats endlessly is played twice, then it ends.
 Only the channels of MIDI port A are played. Songs written for Roland MT-32
 play with wrong instruments on other devices.
+
+Playing MDX
+
+.mdx files are songs from the Sharp X68000 computer. They need a YM2151 and a
+YM2608 at the same time (the sound card is described below): the YM2151 plays
+the FM channels, the YM2608 plays the samples. The songs are written for a
+YM2151 with a 4 MHz clock.
+
+The samples, mostly drums, are in a separate .pdx file. Its name is stored in
+the song, and the player shows it in its window. Copy this file to the folder
+of the song. Without it the song plays, but the samples are missing. Files
+packed with LZX (.mdx or .pdx) are not supported, unpack them first.
+
+Songs for the PCM8 driver play up to 8 samples at the same time. MoonSound
+(OPL4) plays all of them. Without it the YM2608 plays only one at a time, and
+it has room for 256 KB of samples, so some of them may be missing.
+
+A song that repeats endlessly is played twice, then it ends. Japanese titles
+are shown in Latin letters, with ? or * for characters the player doesn't know.
 
 Chips YM2151 and YM2608
 

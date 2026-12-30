@@ -253,7 +253,7 @@ opl4waittimer
 
 opl4checktimer
 ;out: cf=1 if the timer has fired
-;can only spoil a and bc
+;keeps bc, de, hl
 	in a,(MOON_STAT)
 	rla
 	ret

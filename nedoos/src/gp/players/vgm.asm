@@ -31,6 +31,8 @@ HEADER_DATA_OFFSET = 0x8034
 HEADER_SIZE_MAX = 256
 GUNZIP_CODE_ADDR = PLAYERSTART ;in its own page
 TITLELENGTH = 64
+TIMEUNITSPERSECOND = 44100
+TIMEUNITSPERMINUTE = 60*TIMEUNITSPERSECOND
 MEMORYSTREAMMAXPAGES = 250
 MEMORYSTREAMERRORMASK = 255 ; TODO: do we need to enforce loading the entire file?
 
@@ -276,7 +278,7 @@ donesettingtimer
 	ld hl,(HEADER_SAMPLES_COUNT+0) : exx
 	ld hl,(HEADER_SAMPLES_COUNT+2) : exx
 	ld de,vgmlengthstr
-	call samplecounttotimestring
+	call timetostring
 	xor a
 	ld hl,(HEADER_LOOP_SAMPLES_COUNT+0) : or h : or l : exx
 	ld hl,(HEADER_LOOP_SAMPLES_COUNT+2) : or h : or l : exx
@@ -284,7 +286,7 @@ donesettingtimer
 	ld a,' ' : ld (de),a : inc de
 	ld a,'+' : ld (de),a : inc de
 	ld a,' ' : ld (de),a : inc de
-	call samplecounttotimestring
+	call timetostring
 .finalizevgminfo
 	ld hl,playerwindowui
 	ld (CUSTOMUIADDR),hl
@@ -655,7 +657,7 @@ waittimervsync
 
 checktimervsync
 ;out: cf=1 if no more bars can be drawn in this tick
-;can only spoil a and bc
+;keeps bc, de, hl
 .checksleft=$+1
 	ld a,0
 	sub 1
@@ -664,7 +666,7 @@ checktimervsync
 
 checktimer
 ;out: cf=1 if it is time for the next tick
-;can only spoil a and bc
+;keeps bc, de, hl
 checktimercallback=$+1
 	jp 0
 
@@ -2047,45 +2049,7 @@ cmdYM2608p1_opna
 	memory_stream_read_2 e,d
 	jp opnawritemusiconlyfm2
 
-samplecounttotimestring
-;hl'hl = 32 bit sample count
-;de = string buffer
-	ld bc,-2646000&0xffff
-	exx
-	ld bc,-2646000>>16
-	exx
-	call .writefield ;minutes
-	ld a,':'
-	ld (de),a
-	inc de
-	ld bc,-44100&0xffff
-	exx
-	ld bc,-44100>>16
-	exx
-	call .writefield ;seconds
-	xor a
-	ld (de),a
-	ret
-.writefield
-	ld a,255
-.loop	inc a
-	add hl,bc : exx
-	adc hl,bc : exx
-	jr c,.loop
-	sbc hl,bc : exx
-	sbc hl,bc : exx
-	ld bc,0x2ff6 ;b='0'-1, c=-10
-	inc b
-	add a,c
-	jr c,$-2
-	ex de,hl
-	ld (hl),b
-	ex de,hl
-	inc de
-	add a,'0'+10
-	ld (de),a
-	inc de
-	ret
+	include "common/timestring.asm"
 
 strncopy_detohl
 ;de = source string
@@ -2151,7 +2115,7 @@ vgmratestr ds 11
 hzstr db "Hz",0
 zeroratestr db "N/A (",'0'+DEFAULT_RECORDING_RATE/10,'0'+DEFAULT_RECORDING_RATE%10,"Hz)",0
 vgmlengthtextstr db "Length: "
-vgmlengthstr ds 12
+vgmlengthstr db "mm:ss + mm:ss",0
 
 initokstr
 	db "OK\r\n",0

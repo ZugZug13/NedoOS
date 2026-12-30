@@ -175,13 +175,10 @@ opnaloaddatablock
 	ld hl,(memorystreamcurrentaddr)
 	exx
 	ld bc,OPNA2_REG
-	in f,(c)
-	jp m,$-2
 	ld a,0x08
 	out (c),a
 .uploadloop
-	in f,(c)
-	jp m,$-2
+	push af : pop af ;71 T per byte at 3.5 MHz are enough for the RAM, waiting for the chip's ready flag would be slower at 7 MHz and below
 	exx
 	memory_stream_read_byte a
 	out (c),a
@@ -266,9 +263,9 @@ opnawaittimer
 
 opnachecktimer
 ;out: cf=1 if the timer has fired
-;can only spoil a and bc
-	ld bc,OPNA1_REG
-	in a,(c)
+;keeps bc, de, hl
+	ld a,OPNA1_REG/256 ;the upper half of the port address
+	in a,(OPNA1_REG&255)
 	and 3
 	ret z
 	scf

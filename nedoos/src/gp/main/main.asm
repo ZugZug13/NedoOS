@@ -2,7 +2,7 @@
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
 
-NUM_PLAYERS = 7
+NUM_PLAYERS = 8
 SFN_SIZE = 13
 FILE_DATA_SIZE = 52 ;keep in sync with getfiledataoffset
 FILE_DISPLAY_INFO_OFFSET = 0
@@ -41,6 +41,7 @@ STARTUP_LOADER_ADDR = 0xfc00 ;the startup loader runs in the shared page at 0xc0
 	assert PLAYERSTART+pt3plrsize <= STARTUP_LOADER_ADDR
 	assert PLAYERSTART+vgmplrsize <= STARTUP_LOADER_ADDR
 	assert PLAYERSTART+moonxmsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+mdxplrsize <= STARTUP_LOADER_ADDR
 	assert STARTUP_LOADER_ADDR+loadercodesize <= 0x10000
 	assert RADIXSORT_WORKBUFFER+BROWSER_PAGE_FILE_COUNT*4 <= STARTUP_LOADER_ADDR ;showfirstscreen still runs there after the first folder was sorted
 BACKDROP_OFF = 0 ;GP draws its panels
@@ -2161,6 +2162,7 @@ mp3playerinfo
 	dw (plrpart1size+pt3start)%65536 : db (plrpart1size+pt3start)/65536 : dw pt3plrsize : dw gpsettings.usept3
 	dw (plrpart1size+vgmstart)%65536 : db (plrpart1size+vgmstart)/65536 : dw vgmplrsize : dw gpsettings.usevgm
 	dw (plrpart1size+plrpart2size+moonxmstart)%65536 : db (plrpart1size+plrpart2size+moonxmstart)/65536 : dw moonxmsize : dw gpsettings.usemoonxm
+	dw (plrpart1size+plrpart2size+mdxstart)%65536 : db (plrpart1size+plrpart2size+mdxstart)/65536 : dw mdxplrsize : dw gpsettings.usemdx
 	assert $-playerinfotable == NUM_PLAYERS*PLAYERINFO
 MP3_PLAYER_ID = (mp3playerinfo-playerinfotable)/PLAYERINFO
 	assert NUM_PLAYERS < FILE_ATTRIB_INVALID_PLAYER_ID ;id 15 means unknown player
@@ -2188,6 +2190,7 @@ extensionmap
 	db "vgm",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "vgz",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "xm",0,FILE_ATTRIB_INVALID_PLAYER_ID
+	db "mdx",FILE_ATTRIB_INVALID_PLAYER_ID
 	db 0
 
 getfileextension
@@ -3134,6 +3137,9 @@ plrpart2size=$
 moonxmstart
 	incbin "moonxm.bin"
 moonxmsize=$-moonxmstart
+mdxstart
+	incbin "mdx.bin"
+mdxplrsize=$-mdxstart
 plrpart3size=$
 
 	savebin "gp3.plr",0,plrpart3size

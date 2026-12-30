@@ -183,8 +183,12 @@ Setting:
 
 Player:
 1. Free main memory, see above.
-2. `players/<name>.asm`, and its line in `build.bat` before `main.asm`.
-3. `use<name> dw 0` in `GPSETTINGS`, behind the fields that the `gpsettings` line in `main.asm` fills in. Then the setting `Use<Name>`.
+2. `players/<name>.asm`, and its line in `build.bat` before `main.asm`. This file is only the boilerplate: interface functions, texts, windows,
+   includes. Everything about the format goes into files in `players/<name>/`, and each of them defines its state as a struct next to the code that
+   uses it: one for playing, cleared as a whole at the start of a song (`MODPLAYER`, `MDXPLAYER`), others for what must survive that, like loading
+   (`MDXLOADER`). The main file then needs one line for each of them behind `end`: `mdxplayer MDXPLAYER`. `mdx.asm` is a good example.
+3. `use<name> dw 0` in `GPSETTINGS`, behind the fields that the `gpsettings` line in `main.asm` fills in. Then the setting `Use<Name>`,
+   but leave `IniFileVersion` as it is: a missing `Use<Name>` counts as 1.
 4. `main.asm`: `NUM_PLAYERS`, an assert for the file size, an entry at the end of `playerinfotable`, the extensions, the `incbin` in the last
    part of `gp.plr`. The offset in `playerinfotable` is the size of all parts before it plus `<name>start`.
 
@@ -209,6 +213,8 @@ The playback path is worth optimizing. Rare cases and cosmetics are not: use the
   register contracts (`;in`, `;out`, `;keeps`) and hardware facts. Don't describe what the next lines do.
 - Labels are lower case without separators (`visualizergetlimit`), constants and structs upper case, inner labels local (`.loop`), directives lower case
   (`define`, not `DEFINE`). Instructions are indented with a tab.
+- The port addresses in `common/opm.asm`, `opna.asm` and `opn.asm` can be any values and may change. Load each one with `ld bc,NAME`, never calculate
+  one port from another (`inc b`).
 - Variables inside instructions (`name=$+1`) are normal here. Don't put any other variables between the code, they go to the variables at the end of the file.
   Exception: libraries (`common/`, `_sdk`), where putting them elsewhere is a problem for the files that include them.
 - `$+N` and `$-N` only for jumps of up to 8 bytes, labels for everything longer. Check them in the listing.

@@ -355,6 +355,7 @@ visualizergetlimit
 
 isvisualizertimeup
 ;out: cf=1 if the timer has fired
+;keeps bc, de, hl
 	in a,(MOON_STAT)
 	rla
 	ret

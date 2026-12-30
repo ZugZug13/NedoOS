@@ -115,17 +115,19 @@ opnwaittimerb
 
 opnchecktimera
 ;out: cf=1 if the timer has fired
-;can only spoil a and bc
+;keeps bc, de, hl
+	push bc
 	ld bc,OPN_REG
 	ld a,%11111000
 	out (c),a
 	in a,(c)
+	pop bc
 	rra
 	ret
 
 opnchecktimerb
 ;out: cf=1 if the timer has fired
-;can only spoil a and bc
+;keeps bc, de, hl
 	call opnchecktimera
 	rra
 	ret
