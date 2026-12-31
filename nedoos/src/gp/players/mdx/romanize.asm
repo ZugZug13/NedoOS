@@ -3,9 +3,11 @@
 ;
 ; - kana and full-width letters are exact, kanji have one reading each in kanjireadings.asm, some words have their own
 ; - a space goes where the kind of characters changes, usually a new word starts there. Hiragana behind kanji belong to them
-; - ? = kanji without a reading, * = unknown symbol
+; - ? = kanji or symbol of row 0x87 without a reading, * = other unknown symbol
 ; - several spaces become one, many titles are padded for the window of a program on the X68000
 
+MDXTITLEEND = 0x0d
+MDXPDXNAMESTART = 0x1a
 ROMANIZELATIN = 1 ;kinds of characters, 0 = symbols and spaces
 ROMANIZEHIRAGANA = 2
 ROMANIZEKANJI = 4
@@ -16,6 +18,7 @@ romanize
 ;hl = text, ends with 0, MDXTITLEEND or MDXPDXNAMESTART
 ;de = buffer, the byte in front of it and some bytes behind it are overwritten
 ;bc = maximum length
+;out: de = end of the text
 	dec de
 	ld a,' '
 	ld (de),a
@@ -71,7 +74,7 @@ romanize
 	dec a
 	jr z,.row82
 	dec a
-	jr nz,.unknown
+	jr nz,.necrow
 	ld a,c
 	sub 0x40
 	cp 0x40
@@ -142,6 +145,22 @@ romanize
 	ld a,'-'
 	call .writechar
 	jp .loop
+
+.necrow
+;a = first byte-0x83
+	cp 0x87-0x83
+	jp z,.kanji
+	cp 0x85-0x83
+	jr nz,.unknown
+;half-width ASCII
+	ld a,c
+	sub 0x40
+	cp 0x9f-0x40
+	jr nc,.unknown
+	cp 0x40
+	ccf
+	sbc a,-'!'
+	jr .ascii
 
 .getkind
 ;b = ASCII character
@@ -419,5 +438,8 @@ romanizekana ;in the order of Shift-JIS, a capital letter in front of small ones
 	dc "ra","ri","ru","re","ro"
 	dc "wa","wa","i","e","o","n","vu","ka","ke"
 romanizekanji
+	db 0xec,0x44,"(c)" ;user-defined character in the titles of FMP songs
+	db 0x87,0x54,"I",0x87,0x55,"II",0x87,0x56,"III",0x87,0x57,"IV",0x87,0x58,"V"
+	db 0x87,0x59,"VI",0x87,0x5a,"VII",0x87,0x5b,"VIII",0x87,0x5c,"IX",0x87,0x5d,"X"
 	include "kanjireadings.asm"
 	db 0xff

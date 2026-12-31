@@ -145,9 +145,8 @@ What follows from that:
 - `gp.com` as a file: the startup images follow the resident code and must end below the stack, so `mainend` has a limit, too. **No assert checks this.**
 - `starterscreen` (4,000 bytes) must fit behind the code of `startup.asm` in its page (assert).
 
-If you need more memory, reduce `BROWSER_PANEL_FILE_COUNT`, that frees several KB. The asserts next to it say what else to change. This moves
-`musicprogress` down into the memory that VGZ borrows, and then every VGZ fails. So move it next to `drawprogresscallback.loadingkey` first. Make this
-a commit of its own.
+If you need more memory, reduce `BROWSER_PANEL_FILE_COUNT` by as little as you need: each file less frees `FILE_DATA_SIZE` bytes. The assert next
+to it gives the minimum. This moves `musicprogress` down, so check that it is still not below `GzipWorkBuffersEnd`, see "VGZ".
 
 ## Player interface
 

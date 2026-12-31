@@ -894,6 +894,7 @@ settingsvars
 	SETTINGSVARDEF 0x20,gpsettings.usemoonmid,0
 	SETTINGSVARDEF 0x75,gpsettings.usemoonxm,0
 	SETTINGSVARDEF 0x12,gpsettings.usemdx,0
+	SETTINGSVARDEF 0x18,gpsettings.usefmp,0
 	SETTINGSVARDEF 0x11,gpsettings.mididevice,1
 	SETTINGSVARDEF 0x7E,gpsettings.moddevice,1
 	SETTINGSVARDEF 0x32,inifileversionsettings,0
@@ -1302,7 +1303,12 @@ detectopm
 	call printdevicefound
 	jp opmstoptimers
 
+trystoppingopnatimers
+	ld de,0x3027
+	call trywritingopna1
+	ld de,0x0027
 trywritingopna1
+;doesn't wait for the busy flag, a port without a card can read as anything
 	dec a
 	jr nz,$-1
 	ld bc,OPNA1_REG
@@ -1316,10 +1322,26 @@ trywritingopna1
 detectopna
 	ld ix,opnarow
 	call printdetecting
-;check for non-zero as an early exit condition
+;check for 255 as an early exit condition
 	ld bc,OPNA1_REG
 	in a,(c)
-	or a
+	inc a
+	jp z,printdevicenotfound
+;whatever ran before can leave timer flags set or masked
+	ld bc,OPNA2_REG
+	ld a,0x10
+	out (c),a
+	dec a
+	jr nz,$-1
+	ld bc,OPNA2_DAT
+	ld a,0x1c ;only the flags of the ADPCM are masked
+	out (c),a
+	call trystoppingopnatimers
+	dec a
+	jr nz,$-1
+	ld bc,OPNA1_REG
+	in a,(c)
+	and 0xdf ;bit 5 is undefined, the chip sets it at times
 	jp nz,printdevicenotfound
 	ld de,0xff26
 	call trywritingopna1
@@ -1331,14 +1353,14 @@ detectopna
 ;check the timer flags
 	ld bc,OPNA1_REG
 	in a,(c)
+	and 0xdf
 	cp 2
+	push af
+	call trystoppingopnatimers
+	pop af
 	jp nz,printdevicenotfound
 	ld a,1
 	ld (gpsettings.opnastatus),a
-	ld de,0x3027
-	call trywritingopna1
-	ld de,0x0027
-	call trywritingopna1
 	ld ix,opnarow
 	ld hl,devicefoundstr
 	jp printdevicefound

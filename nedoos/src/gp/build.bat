@@ -12,8 +12,9 @@ sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/moonmod.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/moonmid.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/moonxm.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/mdx.asm
+sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/fmp.asm
 sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild main/main.asm
-copy /b build\gp1.plr + build\gp2.plr + build\gp3.plr build\gp.plr > nul
+copy /b build\gp1.plr + build\gp2.plr + build\gp3.plr + build\gp4.plr build\gp.plr > nul
 rem sjasmplus --nologo --msg=war --outprefix=build/ -Ibuild players/moonmod/generateperiodlookup.asm
 
 copy /Y build\gp.com "../../release/bin/" > nul

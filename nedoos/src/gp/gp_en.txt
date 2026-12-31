@@ -19,6 +19,7 @@ Supported formats:
  - mwm  MoonSound
  - mdx  YM2151 together with YM2608, for songs with PCM8 also MoonSound
         (see below)
+ - opi,ovi,ozi  YM2608, for songs with PPZ8 also MoonSound (see below)
  - pt2  AY
  - pt3  AY, TurboSound (2x AY)
  - ts   same as pt3
@@ -45,8 +46,10 @@ of the channel. While AY8910 or TurboSound plays .pt2, .pt3, .stc, .stp and
 For .vgm files with an AY8910, OPL/OPL2/OPL3/OPL4, YM2151, YM2203, YM2608 or
 YM2612 it shows how loud the notes of the FM, SSG and wave channels and the
 drums are. For .mdx files there is a bar for each FM channel and each sample
-(PCM) channel. You can turn the bars off with the option Enable Visualizers in
-the player's settings, or with EnableVisualizers=0 in bin\gp\gp.ini
+(PCM) channel, for .opi, .ovi and .ozi files also for the SSG channels and the
+drums.
+You can turn the bars off with the option Enable Visualizers in the player's
+settings, or with EnableVisualizers=0 in bin\gp\gp.ini
 
 If the player is already running and you start it again with a song, for
 example with Enter on the file in a commander, it keeps the commander's screen
@@ -196,6 +199,25 @@ it has room for 256 KB of samples, so some of them may be missing.
 
 A song that repeats endlessly is played twice, then it ends. Japanese titles
 are shown in Latin letters, with ? or * for characters the player doesn't know.
+
+Playing FMP
+
+.opi, .ovi and .ozi files are songs from the NEC PC-98 computers, made for the
+FMP driver. They need a YM2608 (the sound card is described below). The player
+window shows which sound board the song was written for: PC-9801-26K (YM2203),
+PC-9801-86 (YM2608) or Speak Board (YM2608 with memory for ADPCM samples).
+
+The samples of a song are in a separate .pvi file. Its name is stored in the
+song. Copy this file to the folder of the song: if it is missing or damaged,
+the song can't be played, and the player shows the name of the file.
+
+Some songs, mostly .ozi files, play up to 3 more samples at the same time with
+the PPZ8 driver. On a PC-98 they needed a PC-9801-86, here they need MoonSound
+(OPL4). Without it the song plays, but these samples are missing. Such a song
+can have two .pvi files.
+
+A song that repeats endlessly is played twice, then it ends. Titles are shown
+in Latin letters, as those of .mdx files.
 
 Chips YM2151 and YM2608
 

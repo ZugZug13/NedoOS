@@ -167,4 +167,4 @@ The tools are outside of this repository, in the mdx and xm2vgm projects.
   the tempo doesn't loop, or none sets it.
 - The scan counts E7 04 and E7 05 wrong. No song of the collection has them.
 - Not confirmed on hardware: the speed on an ATM2.
-- `MDXWAVELEVEL`, the balance of the MoonSound with the other chips, has not been judged by ear.
+- MoonSound: PCM8 volumes above 8 are as loud as 8, the recorded level. 14% of the notes have them.

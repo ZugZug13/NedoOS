@@ -1,8 +1,6 @@
 ; Plays MDX songs as the MXDRV driver does: header, channels, commands, effects and YM2151. The samples of the ADPCM channels are in samples.asm
 ; LLM-generated code: written by Claude Opus (Anthropic) in Claude Code
 
-MDXTITLEEND = 0x0d
-MDXPDXNAMESTART = 0x1a
 MDXPDXNAMESIZE = 256
 MDXBASECHANNELS = 9 ;8 of the YM2151 and the first ADPCM channel
 MDXCHANNELS = 16 ;with the ADPCM channels that only PCM8 has
@@ -688,7 +686,7 @@ mdxruncommand
 	jp mdxcmdwake      ; EF [Wake Another Channel]
 	jp mdxcmdkeydelay  ; F0 [Key On Delay]
 	jp mdxcmdsongloop  ; F1 [Song Loop Or End]
-	jp mdxcmdportamento ; F2 [Portamento]
+	jp mdxcmdportamento; F2 [Portamento]
 	jp mdxcmddetune    ; F3 [Detune]
 	jp mdxcmdloopexit  ; F4 [Leave The Loop]
 	jp mdxcmdloopend   ; F5 [End Of The Loop]

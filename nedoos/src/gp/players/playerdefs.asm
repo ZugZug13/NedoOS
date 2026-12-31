@@ -45,6 +45,7 @@ usemoonmod dw 0
 usemoonmid dw 0
 usemoonxm dw 0
 usemdx dw 0
+usefmp dw 0
 moonmoddefaultpanning dw 0
 midiuartdelayoverride dw 0
 mididevice dw 0

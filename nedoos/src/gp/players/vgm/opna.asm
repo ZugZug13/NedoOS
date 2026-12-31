@@ -33,6 +33,8 @@ opnawritemusiconlyfm2
 	ret z
 	cp 0x0d
 	ret z
+	cp 0x10 ;can mask the timer flags
+	ret z
 	cp 0x06
 	jp nc,opnawritefm2
 	add a,a
@@ -264,7 +266,7 @@ opnawaittimer
 opnachecktimer
 ;out: cf=1 if the timer has fired
 ;keeps bc, de, hl
-	ld a,OPNA1_REG/256 ;the upper half of the port address
+	ld a,OPNA1_REG/256
 	in a,(OPNA1_REG&255)
 	and 3
 	ret z

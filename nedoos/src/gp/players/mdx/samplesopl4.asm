@@ -9,7 +9,6 @@ MDXWAVEBUFFER = 0x8000
 MDXWAVEHEADERS = MOONSOUNDROMSIZE
 MDXWAVEDATASTART = MDXWAVEHEADERS+MOONRAMWAVETABLESIZE*MOONWAVEHEADERSIZE
 MDXMAXWAVESAMPLESIZE = 65534
-MDXWAVELEVEL = 0 ;for the balance with the other chips, 8 = 3 dB quieter
 
 	struct MDXWAVESAMPLE ;MDXSAMPLE for the MoonSound
 number ds 2
@@ -21,7 +20,6 @@ isloaded ds 1
 
 	assert MDXWAVESAMPLE == MDXSAMPLE && MDXWAVESAMPLE.isloaded == MDXSAMPLE.isloaded
 	assert MDXMAXSAMPLES <= MOONRAMWAVETABLESIZE
-	assert 85+MDXWAVELEVEL < 128
 
 mdxopl4limitsamplelength
 ;cde = length
@@ -300,7 +298,6 @@ mdxopl4playsample
 	ld hl,mdxwavelevels
 	add hl,bc
 	ld a,(hl)
-	add a,MDXWAVELEVEL
 	scf
 	rla ;at once, not gradually
 	ld d,a
@@ -348,8 +345,8 @@ mdxopl4handlers
 
 mdxwavepitches ;registers 0x38 and 0x20 (bit 0 = high bit of the wave number) for 3906, 5208, 7813, 10417 and 15625 Hz
 	db 0xd3,0x57,0xd7,0x1f,0xe3,0x57,0xe7,0x1f,0xf3,0x57
-mdxwavelevels ;total level for each PCM8 volume, the loudest is 14 dB above the recorded level
-	db 85,76,69,64,60,53,48,44,37,32,28,21,16,12,5,0
+mdxwavelevels ;total level for each PCM8 volume. 8 is the recorded level, the chip can't play louder than that
+	db 48,39,32,27,23,16,11,7,0,0,0,0,0,0,0,0
 mdxwavepans ;key on, left, right, both
 	db 0x89,0x87,0x80
 mdxwaveheader ;the last 5 bytes: no LFO, no envelope, fast release

@@ -2,7 +2,7 @@
 	include "../_sdk/sys_h.asm"
 	include "players/playerdefs.asm"
 
-NUM_PLAYERS = 8
+NUM_PLAYERS = 9
 SFN_SIZE = 13
 FILE_DATA_SIZE = 52 ;keep in sync with getfiledataoffset
 FILE_DISPLAY_INFO_OFFSET = 0
@@ -11,12 +11,12 @@ FILE_NAME_OFFSET = FILE_DISPLAY_INFO_OFFSET+FILE_DISPLAY_INFO_SIZE
 FILE_NAME_SIZE = SFN_SIZE
 FILE_ATTRIB_OFFSET = FILE_NAME_OFFSET+FILE_NAME_SIZE
 FILE_ATTRIB_SIZE = 1
-BROWSER_PANEL_FILE_COUNT = 120 ;the panel is a window into the paged file list if the folder has more files
+BROWSER_PANEL_FILE_COUNT = 119 ;the panel is a window into the paged file list if the folder has more files
 BROWSER_WINDOW_STEP = 64 ;the window moves by about half of the panel
 BROWSER_PAGE_FILE_COUNT = 0x4000/FILE_DATA_SIZE
 BROWSER_MAX_FILE_COUNT = 2048
 BROWSER_MAX_PAGES = (BROWSER_MAX_FILE_COUNT+BROWSER_PAGE_FILE_COUNT-1)/BROWSER_PAGE_FILE_COUNT
-	;to free up main memory reduce BROWSER_PANEL_FILE_COUNT to 64 (saves 3.3 KB) and follow the asserts
+	;to free up main memory reduce BROWSER_PANEL_FILE_COUNT, each file less frees FILE_DATA_SIZE bytes
 	assert BROWSER_WINDOW_STEP == 64 ;getbrowserwindowstart multiplies by 64, for step 32 add one more 'srl d : rr e' there and update this assert
 	assert BROWSER_PANEL_FILE_COUNT >= BROWSER_WINDOW_STEP+FILE_LINE_COUNT ;a full screen must fit after the window moves, use a smaller step otherwise
 	assert BROWSER_PAGE_FILE_COUNT*FILE_DATA_SIZE == 0x3ffc ;full pages are detected by address+4, the merge needs a byte after the last file
@@ -42,6 +42,7 @@ STARTUP_LOADER_ADDR = 0xfc00 ;the startup loader runs in the shared page at 0xc0
 	assert PLAYERSTART+vgmplrsize <= STARTUP_LOADER_ADDR
 	assert PLAYERSTART+moonxmsize <= STARTUP_LOADER_ADDR
 	assert PLAYERSTART+mdxplrsize <= STARTUP_LOADER_ADDR
+	assert PLAYERSTART+fmpplrsize <= STARTUP_LOADER_ADDR
 	assert STARTUP_LOADER_ADDR+loadercodesize <= 0x10000
 	assert RADIXSORT_WORKBUFFER+BROWSER_PAGE_FILE_COUNT*4 <= STARTUP_LOADER_ADDR ;showfirstscreen still runs there after the first folder was sorted
 BACKDROP_OFF = 0 ;GP draws its panels
@@ -2163,6 +2164,7 @@ mp3playerinfo
 	dw (plrpart1size+vgmstart)%65536 : db (plrpart1size+vgmstart)/65536 : dw vgmplrsize : dw gpsettings.usevgm
 	dw (plrpart1size+plrpart2size+moonxmstart)%65536 : db (plrpart1size+plrpart2size+moonxmstart)/65536 : dw moonxmsize : dw gpsettings.usemoonxm
 	dw (plrpart1size+plrpart2size+mdxstart)%65536 : db (plrpart1size+plrpart2size+mdxstart)/65536 : dw mdxplrsize : dw gpsettings.usemdx
+	dw (plrpart1size+plrpart2size+plrpart3size+fmpstart)%65536 : db (plrpart1size+plrpart2size+plrpart3size+fmpstart)/65536 : dw fmpplrsize : dw gpsettings.usefmp
 	assert $-playerinfotable == NUM_PLAYERS*PLAYERINFO
 MP3_PLAYER_ID = (mp3playerinfo-playerinfotable)/PLAYERINFO
 	assert NUM_PLAYERS < FILE_ATTRIB_INVALID_PLAYER_ID ;id 15 means unknown player
@@ -2191,6 +2193,9 @@ extensionmap
 	db "vgz",FILE_ATTRIB_INVALID_PLAYER_ID
 	db "xm",0,FILE_ATTRIB_INVALID_PLAYER_ID
 	db "mdx",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "opi",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "ovi",FILE_ATTRIB_INVALID_PLAYER_ID
+	db "ozi",FILE_ATTRIB_INVALID_PLAYER_ID
 	db 0
 
 getfileextension
@@ -3144,4 +3149,12 @@ plrpart3size=$
 
 	savebin "gp3.plr",0,plrpart3size
 
-plrfilesize=plrpart1size+plrpart2size+plrpart3size
+	org 0
+fmpstart
+	incbin "fmp.bin"
+fmpplrsize=$-fmpstart
+plrpart4size=$
+
+	savebin "gp4.plr",0,plrpart4size
+
+plrfilesize=plrpart1size+plrpart2size+plrpart3size+plrpart4size
