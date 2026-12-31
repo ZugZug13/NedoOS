@@ -44,7 +44,6 @@ cleanupvars
 	ld (pcmchannelsstr),a
 	xor a
 	ld (titlestr),a
-	ld (pvinamesstr),a
 	ld (songlengthstr),a
 	inc a
 	jp initprogress
@@ -65,7 +64,8 @@ playerinit
 	ld (fmploadppz8samples.moonsoundstatus),a
 	ld hl,(ix+GPSETTINGS.drawprogresscallback)
 	ld (fmpupdateloading.progresscallback),hl
-	ld (fmpscansong.progresscallback),hl
+	ld hl,(ix+GPSETTINGS.checkesccallback)
+	ld (fmpscansong.esccallback),hl
 	call visualizerinit
 	call cleanupvars
 	ld hl,initokstr
@@ -85,6 +85,8 @@ musicload
 	call fmpcheckheader
 	jr c,.invalidfile
 	call fmpsettitle
+	xor a
+	ld (pvinamesstr),a ;the end of a long title can be there
 	call fmpsetboardname
 	call fmpsecurefileend
 	call fmpgetsonglength

@@ -1448,6 +1448,11 @@ fmpwriteadpcmchannel
 	xor a
 	call fmpwritesampleaddress
 	ld hl,(fmpplayer.sample.end)
+	ld bc,(fmppvi.loadedunits)
+	sub hl,bc
+	jr c,$+5
+	ld hl,-1
+	add hl,bc
 	ld a,7
 	call fmpwritesampleaddress
 	ld a,(ix+FMPCHANNEL.note)

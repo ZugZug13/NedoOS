@@ -67,7 +67,7 @@ To unpack a VGZ, `vgm.asm` copies the core's memory from `GzipWorkBuffersStart` 
 it back at the end. gunzip runs in a page of its own (`vgm/gunzippage.asm`), it and its handlers in the player page call each other with `jumptopage4000`.
 The output buffers (`GzipOutputBuffersStart`, `GzipOutputBuffersEnd`) fill the rest of that page and most of both shared pages. During that time:
 
-- The only core code that may run is `jumptopage4000` and `drawprogresscallback`. They and everything they call must be below `SYSTEM_MEMORY_END`. So the progress bar uses OS
+- The only core code that may run is `jumptopage4000`, `drawprogresscallback` and `checkesccallback`. They and everything they call must be below `SYSTEM_MEMORY_END`. So the progress bar uses OS
   calls and not `textscreen.asm`.
 - Its variables must be outside of the borrowed range. `musicprogress` is safe only because it is one of the last variables of the core. **No assert
   checks this**: if the variables before it get smaller, it moves into the range. After every change of the layout compare it in `main.sym` with
@@ -163,7 +163,8 @@ to it gives the minimum. This moves `musicprogress` down, so check that it is st
 | `playerredraw` | after GP drew the player window, also when the focus returns. A plain `ret` without a visualizer |
 
 - Settings in `GPSETTINGS` are addresses of the text of the value, 0 if the setting is missing.
-- Call `drawprogresscallback` while loading. zf=0 means ESC was pressed: free everything and return zf=0.
+- Call `drawprogresscallback` while loading. zf=0 means ESC was pressed: free everything and return zf=0. As long as there is
+  no progress to show, call `checkesccallback`: it only looks for ESC, and "LOADING..." stays on the screen.
 - A song that loops forever must end at some point, or the playlist stops there.
 - `progress.asm`: `initprogress`, then `setprogressdelta` with the length and `updateprogress` with the position, both a byte.
 - **Only the core draws.** A player never touches the screen pages. It describes its window with `CUSTOMUI*` (templates at the end of `playerdefs.asm`) and

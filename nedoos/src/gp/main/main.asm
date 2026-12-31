@@ -139,6 +139,9 @@ drawprogresscallback
 	call drawprogress
 	ld hl,drawprogressincremental
 	ld (.func),hl
+checkesccallback
+;for loading without progress, "LOADING..." stays on the screen
+;out: zf=0 if ESC was pressed, zf=1 otherwise
 	OS_GETKEY
 	ld (.loadingkey),a
 	sub key_esc
@@ -655,7 +658,7 @@ onhotkeyO
 startplaying
 	call stopplaying
 	xor a
-	ld (drawprogresscallback.loadingkey),a
+	ld (checkesccallback.loadingkey),a
 	ld ix,(currentpaneladdr)
 	ld a,(ix+PANEL.filecount)
 	or a
@@ -1089,8 +1092,8 @@ drawerrorwindow
 	ld hl,(ERRORSTRINGADDR)
 drawerrorwindowhl
 ;hl = error string, 0 if there is nothing to print
-;stop if loading was cancelled, drawprogresscallback has already taken esc from the keyboard
-	ld a,(drawprogresscallback.loadingkey)
+;stop if loading was cancelled, checkesccallback has already taken esc from the keyboard
+	ld a,(checkesccallback.loadingkey)
 	cp key_esc
 	jr z,showerrorwindow
 ;show the error if esc was pressed to avoid infinitely looping through unplayable files
@@ -2150,7 +2153,7 @@ setactiveplayer
 	xor a
 	ret
 
-gpsettings GPSETTINGS drawprogresscallback,drawcustomui,idlemusichook+0x4000,drawverticalbar,jumptopage4000
+gpsettings GPSETTINGS drawprogresscallback,checkesccallback,drawcustomui,idlemusichook+0x4000,drawverticalbar,jumptopage4000
 bomgemoonsettings dw 0
 runplayersetup db 0
 

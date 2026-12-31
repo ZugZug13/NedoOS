@@ -33,6 +33,7 @@ VSYNC_FREQ = 49 ;Vsync interrupt rate in Hz
 
 	struct GPSETTINGS
 drawprogresscallback dw 0
+checkesccallback dw 0 ;the same without drawing
 drawcustomui dw 0
 idlemusichook dw 0
 drawverticalbar dw 0 ;gp.com code for visualizers, much faster than drawcustomui

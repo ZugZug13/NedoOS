@@ -43,7 +43,8 @@ corrections taken from recordings of the real driver. Read this file before chan
 3. `fmpgetsonglength` goes from event to event through all channels until the song ends, with the driver's own code for
    everything that changes the time. It also notes which samples PPZ8 plays. Meanwhile `opnawritefm1` and
    `opnawritefm2` are a `ret`, and the first 16 KB of the song
-   are a copy, because the counters of the loops are in the song.
+   are a copy, because the counters of the loops are in the song. It calls `checkesccallback`, so "LOADING..." stays until
+   the samples have a progress to show.
 4. `fmpinitchannels` clears `FMPPLAYER` as a whole. What must survive that belongs into the other structs.
 5. `fmploadppz8samples`, only with a MoonSound (`moonsoundstatus` = 2): decodes the samples that the song plays. Up to
    65,472 values keep their rate and get 12 bits, longer ones 8 bits and a half or a quarter of the rate.
@@ -97,7 +98,8 @@ A song without a known length (a channel waits forever, or it is damaged) shows 
 
 - 6E can't write 0x27 and 0x110: a damaged song could stop the timer and hang GP.
 - The volume of the SSG is written when it changes. FMP repeats or skips such writes because of an error of its own.
-- A sample that starts behind the loaded data doesn't play, the RAM still has the samples of another song there.
+- A sample that starts behind the loaded data doesn't play, the RAM still has the samples of another song there. One that
+  ends behind it stops at the end of the data.
 - Envelopes that a song asks for behind the end of the file are ignored.
 - Notes for PPZ8 in the lowest octave have their pitch, FMP keeps the one of the previous note (12 notes in 2 songs).
 - Samples of PPZ8 behind a gap in the table of the PVI are played, the reference leaves them out (28 songs).
@@ -130,6 +132,6 @@ The tools are outside of this repository, in the pc98 and xm2vgm projects.
 ## Traps
 
 - Emulators show neither the clicks of the YM2608 nor the speed of an ATM2.
-- `romanize` writes one byte in front of its buffer and up to 3 behind it.
+- `romanize` writes one byte in front of its buffer, and behind it the rest of a reading that doesn't fit, up to 10 bytes.
 - Uploads to the RAM of the YM2608 run with turbo off and a fixed delay per byte, see "Traps" in `../mdx/mdx.md`.
 - Tests that copy a song need its PVI next to it, or a stub (`pvistubs.ps1`).

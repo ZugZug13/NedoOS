@@ -133,7 +133,7 @@ fmpscansong
 	ld hl,fmplength.blocksleft
 	dec (hl)
 	jr z,.unknown
-.progresscallback=$+1
+.esccallback=$+1
 	call 0
 	ret nz
 .blockgoeson
