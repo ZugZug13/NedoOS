@@ -169,8 +169,8 @@ pvierrorstr
 	db "PVI file is missing or damaged: "
 pvinamestr
 	db "filename.PVI",0
-pvitextstr
-	db "PVI:",0
+samplestextstr
+	db "Samples:",0
 nonestr
 	db "None",0
 songlengthtextstr
@@ -193,7 +193,7 @@ playerwindowloading
 	PROGRESSIVELOADINGWINDOWTEMPLATE loadingtitlestr,musicprogress+1
 playerwindowui
 	INFOWINDOWTEMPLATE titlestr,musicprogress+1
-	CUSTOMUIPRINTTEXT ,12,14,pvitextstr
+	CUSTOMUIPRINTTEXT ,8,14,samplestextstr
 .pviname
 	CUSTOMUIPRINTTEXT ,17,14,nonestr
 	CUSTOMUIPRINTTEXT ,9,15,songlengthtextstr

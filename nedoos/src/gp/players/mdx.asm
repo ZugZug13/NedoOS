@@ -176,8 +176,8 @@ moduleerrorstr
 	db "Not an MDX file or a damaged one!",0
 loadingtitlestr
 	db "Loading X68000 song...",0
-pdxtextstr
-	db "PDX:",0
+samplestextstr
+	db "Samples:",0
 songlengthtextstr
 	db "Length: "
 songlengthstr
@@ -200,7 +200,7 @@ playerwindowloading
 	PROGRESSIVELOADINGWINDOWTEMPLATE loadingtitlestr,musicprogress+1
 playerwindowui
 	INFOWINDOWTEMPLATE titlestr,musicprogress+1
-	CUSTOMUIPRINTTEXT ,12,14,pdxtextstr
+	CUSTOMUIPRINTTEXT ,8,14,samplestextstr
 	CUSTOMUIPRINTTEXT ,17,14,mdxloader.pdxname
 	CUSTOMUIPRINTTEXT ,9,15,songlengthtextstr
 	CUSTOMUIPRINTTEXT ,45,14,pcmchannelstextstr
